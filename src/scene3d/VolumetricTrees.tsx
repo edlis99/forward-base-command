@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { canopyMaterial } from './canopyReveal';
 import { forestGeometry, type ForestSpecies, type ForestDetail } from './ForestMeshes';
 import { ImportedPines } from './ImportedPines';
+import { viewFocus } from './viewFocus';
 
 export interface TreePlacement {
   x: number; y: number; z: number; size: number; width: number; yaw: number; rank: number;
@@ -142,16 +143,14 @@ function LoadedForest({ pine, broadleaf, highQuality }: {
   // Nearest few pines that use the 25k-triangle imported model (per section).
   const [importKeys, setImportKeys] = useState<string[]>([]);
   const pineKeys = useMemo(() => new Set(groups.pine.map(item => item.key)), [groups]);
-  const checkTimer = useRef(0);
+  const checkTimer = useRef(0), focus = useRef({ x: 0, z: 0 });
   const lastKeys = useRef('');
   useFrame((_, delta) => {
     checkTimer.current += Math.min(.1, delta);
     if (checkTimer.current < .8) return;
     checkTimer.current = 0;
     const selected: Array<{ key: string; distance: number }> = [];
-    const x = camera.position.x;
-    // Approximate centre of the fixed isometric camera's ground look-at.
-    const z = camera.position.z - camera.position.y * .65;
+    const { x, z } = viewFocus(camera, focus.current);
     if (camera.position.y < (highQuality ? 95 : 55)) {
       speciesOrder.forEach(species => groups[species].forEach(({ tree, key }) => {
         const distance = Math.hypot(tree.x - x, tree.z - z);

@@ -9,6 +9,7 @@ import { SETTLEMENTS } from '../game/maps/settlements';
 import { fbm, groundHeightAt, hash2 } from './terrainHeight';
 import { VolumetricTrees, type TreePlacement } from './VolumetricTrees';
 import { villageTrees } from './villageTrees';
+import { viewFocus } from './viewFocus';
 
 export const TREE_SCALE = 0.48;
 const ROOT = `${import.meta.env.BASE_URL}assets/nature`;
@@ -153,13 +154,12 @@ class NatureBoundary extends React.Component<{ children: React.ReactNode }, { fa
 function useSectionNearCamera(section: MapSection, range: number, maxHeight: number) {
   const { camera } = useThree();
   const [near, setNear] = React.useState(false);
-  const timer = useRef(1);
+  const timer = useRef(1), focus = useRef({ x: 0, z: 0 });
   useFrame((_, delta) => {
     timer.current += delta;
     if (timer.current < .5) return;
     timer.current = 0;
-    // Approximate ground look-at of the fixed tactical camera (as in VolumetricTrees).
-    const x = camera.position.x, z = camera.position.z - camera.position.y * .65;
+    const { x, z } = viewFocus(camera, focus.current);
     const dx = Math.max(section.x - x, 0, x - (section.x + section.width));
     const dz = Math.max(section.y - z, 0, z - (section.y + section.height));
     const next = camera.position.y < maxHeight && Math.hypot(dx, dz) < range;
