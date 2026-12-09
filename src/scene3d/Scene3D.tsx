@@ -1800,7 +1800,7 @@ const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, input
         <UnitBadgePositions gameStateRef={gameStateRef} elements={unitBadges} />
         <SettlementLabelPositions elements={settlementLabels} />
         <CameraRig inputRef={inputRef} gameStateRef={gameStateRef} />
-        <OuterGround terrain={terrain} />
+        <OuterGround terrain={terrain} regional={gameStateRef.current.mission.mapLayout === 'leipalingis_region'} />
         <DistantHills />
         <TerrainMesh terrain={terrain} regional={gameStateRef.current.mission.mapLayout === 'leipalingis_region'} highQuality={highQuality} />
         <GrassField terrain={terrain} highQuality={highQuality} />
