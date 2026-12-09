@@ -23,7 +23,7 @@ import { cameraView } from './cameraView';
 import { SETTLEMENTS } from '../game/maps/settlements';
 import { PLAYABLE_CELLS } from '../game/maps/geography';
 import { FOB_RULES, visibleFobs } from '../game/fob';
-import { revealUniforms, MAX_REVEAL } from './canopyReveal';
+import { revealUniforms, MAX_REVEAL, underLeaves } from './canopyReveal';
 import { Sky } from '@react-three/drei';
 import PostEffects from './PostEffects';
 import { AmbienceClock, ChimneySmoke, Birds, AmbientSound } from './Ambience';
@@ -1110,9 +1110,8 @@ function CanopyReveal({ gameStateRef }: { gameStateRef: React.MutableRefObject<G
     for (const u of state.units) {
       if (n >= MAX_REVEAL) break;
       if (!u.alive || u.insideOf || u.team !== 'player') continue;
-      const gx = u.pos.x / S, gz = u.pos.y / S, cx = Math.floor(gx), cz = Math.floor(gz);
-      const woods = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dz]) => state.terrain[cz + dz]?.[cx + dx]?.type === 'forest');
-      if (!woods) continue;
+      const gx = u.pos.x / S, gz = u.pos.y / S;
+      if (!underLeaves(state.terrain, gx, gz)) continue;
       pts[n++].set(gx, surfaceY(gx, gz), gz);
     }
     revealUniforms.revealCount.value = n;
