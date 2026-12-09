@@ -28,6 +28,7 @@ import { AmbienceClock, ChimneySmoke, Birds, AmbientSound } from './Ambience';
 import { SettlementLabelPositions } from './SettlementLabels';
 import { RuralBuildingsAndProps } from './Environment';
 import { RealisticVegetation } from './RealisticVegetation';
+import { EffectsLayer } from './CombatFx';
 import { getTerrainAt } from '../game/terrain';
 import { factionFor } from '../game/factions';
 import { FactionUnitModel } from './FactionModels';
@@ -769,145 +770,6 @@ function HealthBar({ u }: { u: Unit }) {
   );
 }
 
-// ---------- Effects ----------
-const FLASH_PLAYER = new THREE.Color(1.0, 0.95, 0.7), FLASH_ENEMY = new THREE.Color(1.0, 0.75, 0.35);
-const MUZZLE_DUST = new THREE.Color(0.72, 0.62, 0.46), IMPACT_DUST = new THREE.Color(0.58, 0.5, 0.38);
-const SPARK = new THREE.Color(1.0, 0.7, 0.4), SPARK_CRIT = new THREE.Color(1.0, 0.9, 0.4);
-const SHOCK = new THREE.Color(0.85, 0.72, 0.48), BLAST_SMOKE = new THREE.Color(0.22, 0.21, 0.18), BLAST = new THREE.Color();
-const unitSphere = new THREE.SphereGeometry(1, 10, 7);
-const unitRing = new THREE.RingGeometry(0.75 / 0.92, 1, 32);
-
-/** Reusable effect meshes: shared unit geometry, one material per pooled mesh, hidden when unused. */
-class EffectPool {
-  private meshes: THREE.Mesh[] = [];
-  constructor(private parent: () => THREE.Group | null) {}
-  begin() { /* meshes are marked as taken while used this frame */ }
-  private take(geometry: THREE.BufferGeometry) {
-    const group = this.parent();
-    let mesh = this.meshes.find(m => m.geometry === geometry && !m.userData.taken);
-    if (!mesh) {
-      mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide }));
-      mesh.raycast = () => null;
-      this.meshes.push(mesh);
-      group?.add(mesh);
-    }
-    if (group && mesh.parent !== group) group.add(mesh);
-    mesh.userData.taken = true;
-    mesh.visible = true;
-    return mesh;
-  }
-  sphere(x: number, y: number, z: number, r: number, squash: number, color: THREE.Color, opacity: number, spread = 1) {
-    const m = this.take(unitSphere);
-    m.position.set(x, y, z); m.scale.set(r * spread, r * squash * spread, r * spread); m.rotation.set(0, 0, 0);
-    const mat = m.material as THREE.MeshBasicMaterial; mat.color.copy(color); mat.opacity = opacity;
-  }
-  ring(x: number, y: number, z: number, r: number, color: THREE.Color, opacity: number) {
-    const m = this.take(unitRing);
-    m.position.set(x, y, z); m.scale.setScalar(r); m.rotation.set(-Math.PI / 2, 0, 0);
-    const mat = m.material as THREE.MeshBasicMaterial; mat.color.copy(color); mat.opacity = opacity;
-  }
-  end() { for (const m of this.meshes) { if (!m.userData.taken) m.visible = false; m.userData.taken = false; } }
-  dispose() { for (const m of this.meshes) { (m.material as THREE.Material).dispose(); m.removeFromParent(); } this.meshes = []; }
-}
-
-function EffectsLayer({ gameStateRef }: { gameStateRef: React.MutableRefObject<GameState> }) {
-  const linesRef = useRef<THREE.LineSegments>(null);
-  const positionsRef = useRef<Float32Array>(new Float32Array(3000));
-  const colorsRef = useRef<Float32Array>(new Float32Array(3000));
-  const explRef = useRef<THREE.Group>(null);
-  const flashRef = useRef<THREE.Group>(null);
-  const flashPool = useRef(new EffectPool(() => flashRef.current));
-  const explPool = useRef(new EffectPool(() => explRef.current));
-
-  useFrame(() => {
-    const state = gameStateRef.current;
-    const positions = positionsRef.current;
-    const colors = colorsRef.current;
-    let count = 0;
-    // Tracers — taper opacity by remaining timer for a fading streak feel.
-    for (const p of state.projectiles) {
-      if (count + 2 > 500) break;
-      const i = count * 3;
-      positions[i] = p.from.x / S; positions[i + 1] = surfaceY(p.from.x / S, p.from.y / S) + muzzleHeight(p.shooter); positions[i + 2] = p.from.y / S;
-      positions[i + 3] = p.to.x / S; positions[i + 4] = surfaceY(p.to.x / S, p.to.y / S) + aimHeight(p.targetType); positions[i + 5] = p.to.y / S;
-      // Player: cool blue-white. Enemy: hot orange-red.
-      const base = p.team === 'player' ? [0.55, 0.85, 1.2] : [1.3, 0.55, 0.25];
-      // Fade linearly — timer starts ~0.2-0.4, becomes 0. Use clamp.
-      const life = Math.max(0.05, Math.min(1, p.timer / 0.3));
-      colors[i]     = base[0] * life; colors[i + 1] = base[1] * life; colors[i + 2] = base[2] * life;
-      colors[i + 3] = base[0] * life; colors[i + 4] = base[1] * life; colors[i + 5] = base[2] * life;
-      count += 2;
-    }
-    if (linesRef.current) {
-      // One fixed buffer, updated in place (a new attribute every frame leaked a GPU buffer each time).
-      const geo = linesRef.current.geometry as THREE.BufferGeometry;
-      if (geo.getAttribute('position')?.array !== positions) {
-        geo.setAttribute('position', new THREE.BufferAttribute(positions, 3).setUsage(THREE.DynamicDrawUsage));
-        geo.setAttribute('color', new THREE.BufferAttribute(colors, 3).setUsage(THREE.DynamicDrawUsage));
-      }
-      geo.setDrawRange(0, count);
-      geo.attributes.position.needsUpdate = true;
-      geo.attributes.color.needsUpdate = true;
-      if (count) geo.computeBoundingSphere();
-    }
-
-    // Muzzle flashes + impact sparks, from projectile freshness. Meshes come
-    // from a pool reused every frame: creating geometry and materials per
-    // frame leaked GPU memory for every shot fired.
-    const flash = flashPool.current, expl = explPool.current;
-    flash.begin(); expl.begin();
-    for (const p of state.projectiles) {
-      // Freshness: 1 at spawn → 0 as timer decays. Estimate initial via bucket.
-      const fresh = Math.max(0, Math.min(1, p.timer / 0.28));
-      if (fresh <= 0.55) continue; // only render for the first ~half of tracer life
-      const flashOpacity = (fresh - 0.55) / 0.45; // 0..1 quick fade
-      // Muzzle flash: small billboard sphere at 'from', offset slightly toward 'to'.
-      const dx = p.to.x - p.from.x, dy = p.to.y - p.from.y;
-      const len = Math.hypot(dx, dy) || 1;
-      // Tank guns blast big; rifles flash small, at the muzzle's real height.
-      const heavy = p.shooter ? p.shooter === 'tank' : len > 135;
-      const light = p.shooter === 'infantry';
-      const reach = (heavy ? 18 : light ? 4 : 10);
-      const mx = (p.from.x + (dx / len) * reach) / S;
-      const mz = (p.from.y + (dy / len) * reach) / S;
-      const gFrom = surfaceY(mx, mz), muzzle = muzzleHeight(p.shooter);
-      flash.sphere(mx, gFrom + muzzle, mz, (heavy ? 0.12 : light ? 0.035 : 0.06) + (heavy ? 0.1 : 0.035) * flashOpacity, 1,
-        p.team === 'player' ? FLASH_PLAYER : FLASH_ENEMY, flashOpacity);
-      if (heavy || !light) flash.sphere(mx - (dx / len) * 0.08, gFrom + 0.06, mz - (dy / len) * 0.08, heavy ? 0.3 : 0.12, .35 / 1.4,
-        MUZZLE_DUST, flashOpacity * (heavy ? 0.42 : 0.22), 1.4);
-      // Impact spark: only if it's a hit and near end of life (looks like arrival).
-      const gTo = surfaceY(p.to.x / S, p.to.y / S);
-      if (p.hit && fresh > 0.7) {
-        flash.sphere(p.to.x / S, gTo + aimHeight(p.targetType), p.to.y / S, (heavy ? 0.1 : 0.04) + (p.crit ? 0.04 : 0), 1,
-          p.crit ? SPARK_CRIT : SPARK, flashOpacity * 0.8);
-      }
-      flash.sphere(p.to.x / S, gTo + 0.04, p.to.y / S, heavy ? 0.3 : 0.08, .28 / 1.5,
-        IMPACT_DUST, flashOpacity * (p.hit ? 0.28 : 0.44), 1.5);
-    }
-    for (const e of state.explosions) {
-      const t = e.timer / e.maxTimer;
-      const r = e.radius / S * (1.5 - t);
-      const gE = surfaceY(e.pos.x / S, e.pos.y / S);
-      expl.sphere(e.pos.x / S, gE + r * 0.45, e.pos.y / S, r, 1, BLAST.setRGB(1, 0.5 + t * 0.3, 0.2), t);
-      expl.ring(e.pos.x / S, gE + 0.05, e.pos.y / S, Math.max(0.08, r * 0.92), SHOCK, t * 0.45);
-      expl.sphere(e.pos.x / S, gE + r * 0.5 + (1 - t) * 0.8, e.pos.y / S, Math.max(0.2, r * 0.55), 1.6, BLAST_SMOKE, Math.min(0.42, (1 - t) * 0.55));
-    }
-    flash.end(); expl.end();
-  });
-  useEffect(() => () => { flashPool.current.dispose(); explPool.current.dispose(); }, []);
-
-  return (
-    <group>
-      <lineSegments ref={linesRef}>
-        <bufferGeometry />
-        <lineBasicMaterial vertexColors linewidth={2} transparent />
-      </lineSegments>
-      <group ref={flashRef} />
-      <group ref={explRef} />
-    </group>
-  );
-}
-
 // ---------- Command markers + formation preview ----------
 function CommandMarkersLayer({ gameStateRef }: { gameStateRef: React.MutableRefObject<GameState> }) {
   const groupRef = useRef<THREE.Group>(null);
@@ -1539,11 +1401,6 @@ const contactShadowMaterials = (() => {
 const contactShadowGeometry = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
 /** Rings of a unit on a bridge sit this much higher: over the deck's kerbs (Bridges: 4 cm boxes, scene units). */
 const DECK_RING_LIFT = 0.035;
-/** Muzzle and aim-point heights above the ground (cells) by unit type, for tracers and flashes. */
-const MUZZLE_HEIGHT: Record<UnitType, number> = { infantry: 0.11, tank: 0.12, apc: 0.12, helicopter: 1.05 };
-const AIM_HEIGHT: Record<UnitType, number> = { infantry: 0.08, tank: 0.09, apc: 0.08, helicopter: 1.05 };
-const muzzleHeight = (type?: UnitType) => type ? MUZZLE_HEIGHT[type] : 0.12;
-const aimHeight = (type?: UnitType) => type ? AIM_HEIGHT[type] : 0.08;
 /** Seconds a fallen soldier stays on the field; wrecks last as long as the simulation's wreckage (90 s). */
 const FALLEN_SECONDS = 14, WRECK_SECONDS = 90;
 

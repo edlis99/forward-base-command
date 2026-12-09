@@ -47,6 +47,14 @@ How units behave once shooting starts (implemented in `src/game/units.ts`, tuned
 
 Open balance questions: whether a squad should wait for a pinned member or push on (currently waits, covered by a test), and whether capturing should require clearing the garrison, since a straight rush to a point is now very reliable.
 
+## Combat effects (2026-12)
+
+Gunfire, blasts and wrecks are drawn as soft sprites rather than solid meshes (`src/scene3d/CombatFx.tsx`; the logic is in `combatFx.ts` and `combatParticles.ts`, the generated sprite sheet in `fxAtlas.ts`):
+
+- **A shot** makes a muzzle flash (a long flash, a lick of flame and gun smoke from a tank; a small spark from a rifle), a glowing tracer bolt that travels from the muzzle to the target over the round's flight (`Projectile.life`), and an impact where it lands: sparks on armour, a puff of earth on a miss or a soldier hit.
+- **A destroyed unit** makes an explosion that says what it was (`Explosion.kind`): for a vehicle a fireball, a column of black smoke, a dust ring, debris, sparks and a burn mark that stays under the wreck; for a soldier a small puff of dirt. The wreck then burns for 25 s and smokes for 90 s (`WRECK_FLAMES`, `WRECK_SMOKE`). An enemy wreck that was never spotted does not smoke, the same rule that hides its model.
+- The effects follow the game clock (they freeze while paused) and are enlarged when the camera is far away, so a battle stays readable zoomed out. All particles live in one pool of 900 allocated once, and are drawn in three draw calls (smoke, fire, tracers).
+
 ## Multiplayer foundations (player vs AI keeps working as before)
 
 The simulation (`src/game`) is now organised so a server can run it and two browsers can play it. Nothing here adds networking yet.
