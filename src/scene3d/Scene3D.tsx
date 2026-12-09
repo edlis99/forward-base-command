@@ -31,6 +31,8 @@ import { SettlementLabelPositions } from './SettlementLabels';
 import { RuralBuildingsAndProps } from './Environment';
 import { RealisticVegetation } from './RealisticVegetation';
 import { refitInstances } from './instanceBounds';
+import { foliageMaterial } from './foliageMaterial';
+import { hedgerowBushes } from './hedgerowBushes';
 import { getTerrainAt } from '../game/terrain';
 import { factionFor } from '../game/factions';
 import { FactionUnitModel } from './FactionModels';
@@ -398,27 +400,7 @@ function InstancedTerrainGroup({ type, positions, sizes }: { type: string; posit
 }
 
 function HedgerowInstances({ terrain, section }: { terrain: TerrainCell[][]; section: MapSection }) {
-  const bushes = useMemo(() => {
-    const out: Array<{ x: number; z: number; sx: number; sy: number; sz: number; rot: number; tint: number }> = [];
-    for (let y = section.y; y < section.y + section.height; y++) for (let x = section.x; x < section.x + section.width; x++) {
-      if (terrain[y][x].type !== 'hedgerow') continue;
-      const seed = (x * 91 + y * 47) % 997;
-      for (let i = 0; i < 7; i++) {
-        const a = seed + i * 137;
-        out.push({
-          x: x + 0.15 + ((a * 17) % 70) / 100,
-          z: y + 0.15 + ((a * 29) % 70) / 100,
-          // A hedge two or three soldiers high (a soldier is .27 of a cell), a cell or so across.
-          sx: 0.40 + ((a * 11) % 22) / 100,
-          sy: 0.40 + ((a * 7) % 20) / 100,
-          sz: 0.36 + ((a * 19) % 24) / 100,
-          rot: ((a * 13) % 360) * Math.PI / 180,
-          tint: 0.82 + ((a * 5) % 28) / 100,
-        });
-      }
-    }
-    return out;
-  }, [terrain, section]);
+  const bushes = useMemo(() => hedgerowBushes(terrain, section), [terrain, section]);
 
   const ref = useRef<THREE.InstancedMesh>(null);
   useEffect(() => {
@@ -443,7 +425,7 @@ function HedgerowInstances({ terrain, section }: { terrain: TerrainCell[][]; sec
   return (
     <instancedMesh ref={ref} args={[undefined, undefined, bushes.length]} castShadow receiveShadow raycast={() => null}>
       <icosahedronGeometry args={[1, 2]} />
-      <meshStandardMaterial color="#ffffff" roughness={0.95} />
+      <primitive object={foliageMaterial()} attach="material" />
     </instancedMesh>
   );
 }

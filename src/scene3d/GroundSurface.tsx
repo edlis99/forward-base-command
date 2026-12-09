@@ -13,6 +13,7 @@ import { COVER_UV, grassMask, GROUND_ORDER, TUFTS_ORDER } from './groundCover';
 import { groundHeightAt, hash2, smoothShoreShare, WATER_DEPTH, waterBedHeightAt } from './terrainHeight';
 import { useLakeWaterMaterial } from './LakeWaterMaterial';
 import { refitInstances } from './instanceBounds';
+import { foliageMaterial } from './foliageMaterial';
 
 const W = MAP_COLS;
 const H = MAP_ROWS;
@@ -344,7 +345,7 @@ export function GroundDetail({ terrain, section }: { terrain: TerrainCell[][]; s
       {scrub.length > 0 && (
         <instancedMesh key={`s${scrub.length}`} ref={scrubRef} args={[undefined, undefined, scrub.length]} castShadow raycast={() => null}>
           <icosahedronGeometry args={[1, 2]} />
-          <meshStandardMaterial roughness={0.95} />
+          <primitive object={foliageMaterial()} attach="material" />
         </instancedMesh>
       )}
     </group>
