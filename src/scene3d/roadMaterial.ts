@@ -341,7 +341,9 @@ function blur(src: Float32Array, W: number, H: number, r: number, passes = 2) {
  * in world space so every map section lines up seamlessly.
  */
 export function landscapeMaterial(_grain: THREE.Texture, roads: THREE.Texture | undefined, section: MapSection,
-  grass?: { mask: THREE.Texture; uv: THREE.Vector2 }) {
+  cover?: { mask: THREE.Texture; uv: THREE.Vector2 } | { flat: number }) {
+  // `mask`: where grass grows, as the map knows it. `flat`: the same share everywhere (the countryside beyond the board).
+  const grass = cover && 'mask' in cover ? cover : undefined, flat = cover && 'flat' in cover ? cover.flat : undefined;
   const normal = groundTex('grass', 'normal');
   const rough = groundTex('dirt', 'roughness');
   normal.repeat.set(1 / TILE_CELLS, 1 / TILE_CELLS);
@@ -435,6 +437,7 @@ export function landscapeMaterial(_grain: THREE.Texture, roads: THREE.Texture | 
       // takes the sward's depth, so where the layers fade out (the edge of
       // their patch, zooming out) no lighter patch shows.
       diffuseColor.rgb *= mix(1.0, 0.88, texture2D(gCover, gUv / gTile * gCoverUv).r);` : ''}
+      ${flat !== undefined ? `diffuseColor.rgb *= ${(1 - 0.12 * flat).toFixed(3)};` : ''}
       ${roads ? ROAD_SURFACE_GLSL : ''}
       // Drifting cloud shadows: big soft patches sliding slowly across the land.
       vec2 cw = gUv / gTile;
@@ -455,7 +458,7 @@ export function landscapeMaterial(_grain: THREE.Texture, roads: THREE.Texture | 
         }`);
     }
   };
-  material.customProgramCacheKey = () => `polyhaven-landscape-v11-${roads ? 'r' : 'n'}${grass ? 'g' : ''}`;
+  material.customProgramCacheKey = () => `polyhaven-landscape-v11-${roads ? 'r' : 'n'}${grass ? 'g' : ''}${flat !== undefined ? `f${flat}` : ''}`;
   return material;
 }
 

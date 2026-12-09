@@ -1,0 +1,178 @@
+import * as THREE from 'three';
+import type { TerrainCell } from '../game/types';
+import { MAP_COLS, MAP_ROWS } from '../game/constants';
+import { fbm, groundHeightAt } from './terrainHeight';
+import { GROUND_TINT, groundTone } from './groundGeometry';
+
+/**
+ * The countryside beyond the board. The ground carries on past the board's edge: at the edge it is the board's
+ * own ground (the same heights, the same soil), and further out it settles into gently rolling pasture under a
+ * patchwork of fields (farmland.ts), drawn with the same material as the board so nothing changes at the join.
+ */
+const W = MAP_COLS, H = MAP_ROWS;
+
+/**
+ * The ground beyond the board is laid in bands round it, each on a lattice of its own: fine where it meets the
+ * board (the board's own vertices are half a cell apart), coarser the further out it lies. `to` is the band's
+ * outer edge as a distance from the board (cells), `step` its lattice spacing. Each `to` is a multiple of its
+ * own step and of the next band's, so the lattices line up, and a step is twice the one inside it.
+ */
+export const OUTER_BANDS: ReadonlyArray<{ to: number; step: number }> = [
+  { to: 6, step: .5 }, { to: 14, step: 1 }, { to: 32, step: 2 }, { to: 64, step: 4 }, { to: 640, step: 8 },
+];
+
+export interface OuterLayout {
+  /** Vertex positions on the ground plane (cells). */
+  x: number[];
+  z: number[];
+  /** Triangles of three vertex indices, counter-clockwise seen from above. */
+  indices: number[];
+}
+
+/**
+ * The mesh's layout, without heights: a frame of lattice quads round a `w` x `h` board, band by band. Where a
+ * band meets the finer one inside it, its inner row of quads takes the finer lattice's midpoints as vertices
+ * (three triangles instead of two), so the bands share every vertex along their join and nothing cracks.
+ * Needs `w` and `h` to be multiples of the widest step.
+ */
+export function outerLayout(w = W, h = H, bands: ReadonlyArray<{ to: number; step: number }> = OUTER_BANDS): OuterLayout {
+  const x: number[] = [], z: number[] = [], indices: number[] = [];
+  // Vertices sit on half-cell positions, so one is found by its position in half cells.
+  const known = new Map<number, number>();
+  const at = (px: number, pz: number) => {
+    const key = (Math.round(px * 2) + 8192) * 16384 + (Math.round(pz * 2) + 8192);
+    let i = known.get(key);
+    if (i === undefined) { i = x.length; x.push(px); z.push(pz); known.set(key, i); }
+    return i;
+  };
+  // A triangle, wound so the surface faces up.
+  const tri = (a: number, b: number, c: number) => {
+    const cross = (x[b] - x[a]) * (z[c] - z[a]) - (z[b] - z[a]) * (x[c] - x[a]);
+    if (cross < 0) indices.push(a, b, c); else if (cross > 0) indices.push(a, c, b);
+  };
+  type Inner = { side: 'x0' | 'x1' | 'z0' | 'z1'; lo: number; hi: number };
+  /** A rectangle of lattice quads. `inner` is the side that meets the finer band, from `lo` to `hi` along it. */
+  const strip = (x0: number, z0: number, x1: number, z1: number, step: number, inner?: Inner) => {
+    const nx = Math.round((x1 - x0) / step), nz = Math.round((z1 - z0) / step);
+    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+      const xa = x0 + i * step, xb = xa + step, za = z0 + j * step, zb = za + step;
+      const a = at(xa, za), b = at(xb, za), c = at(xa, zb), d = at(xb, zb);
+      // The quad's inner edge P-Q, the edge across from it P2-Q2, and the midpoint of P-Q, when it has a finer band beside it.
+      let seam: [number, number, number, number, number] | null = null;
+      if (inner) {
+        const along = inner.side[0] === 'z' ? [xa, xb] : [za, zb];
+        if (along[0] >= inner.lo && along[1] <= inner.hi) {
+          if (inner.side === 'z1' && j === nz - 1) seam = [c, d, a, b, at((xa + xb) / 2, zb)];
+          else if (inner.side === 'z0' && j === 0) seam = [a, b, c, d, at((xa + xb) / 2, za)];
+          else if (inner.side === 'x1' && i === nx - 1) seam = [b, d, a, c, at(xb, (za + zb) / 2)];
+          else if (inner.side === 'x0' && i === 0) seam = [a, c, b, d, at(xa, (za + zb) / 2)];
+        }
+      }
+      if (seam) {
+        const [p, q, p2, q2, m] = seam;
+        tri(m, p, p2); tri(m, p2, q2); tri(m, q2, q);
+      } else if ((i + j) % 2 === 0) { tri(a, c, b); tri(b, c, d); } else { tri(a, c, d); tri(a, d, b); }
+    }
+  };
+  let from = 0;
+  bands.forEach(({ to, step }, k) => {
+    // The north and south strips run the frame's whole width, the west and east ones fill the height between them.
+    strip(-to, -to, w + to, -from, step, k ? { side: 'z1', lo: -from, hi: w + from } : undefined);
+    strip(-to, h + from, w + to, h + to, step, k ? { side: 'z0', lo: -from, hi: w + from } : undefined);
+    strip(-to, -from, -from, h + from, step, k ? { side: 'x1', lo: -from, hi: h + from } : undefined);
+    strip(w + from, -from, w + to, h + from, step, k ? { side: 'x0', lo: -from, hi: h + from } : undefined);
+    from = to;
+  });
+  return { x, z, indices };
+}
+
+/** How far (cells) a point lies outside the board: 0 on it or in it. */
+export function outerDistance(gx: number, gz: number) {
+  return Math.hypot(Math.max(-gx, 0, gx - W), Math.max(-gz, 0, gz - H));
+}
+
+/** The distance over which the board's own relief fades out into the plain (cells). */
+export const OUTER_FALLOFF = 120;
+const PLAIN_LEVEL = .9;
+
+/** The plain the board's relief settles into: low, long swells about the board's average height. */
+export function plainHeight(gx: number, gz: number) {
+  return PLAIN_LEVEL + (fbm(gx * .009 + 41.3, gz * .009 + 7.9) - .5) * 3 + (fbm(gx * .035 + 3.7, gz * .035 + 19.1) - .5) * .8;
+}
+
+/**
+ * The ground's height beyond the board: at the board's edge exactly its own (the board's height function carries
+ * on outside, from the edge cells), easing into the plain over OUTER_FALLOFF cells.
+ */
+export function outerHeight(terrain: TerrainCell[][], gx: number, gz: number) {
+  const d = outerDistance(gx, gz), plain = plainHeight(gx, gz);
+  if (d >= OUTER_FALLOFF) return plain;
+  const t = 1 - d / OUTER_FALLOFF, k = t * t * (3 - 2 * t);
+  return groundHeightAt(terrain, gx, gz) * k + plain * (1 - k);
+}
+
+// ---------- Soil and colour ----------
+/** What the ground is: weights of the surface textures (grass, field, forest floor) and its tint. */
+interface Soil { a: [number, number, number]; tint: THREE.Color }
+const PASTURE: Soil = { a: [1, 0, 0], tint: new THREE.Color(GROUND_TINT.open) };
+const FIELD: Soil = { a: [0, 1, 0], tint: new THREE.Color(GROUND_TINT.tall_grass) };
+const FOREST: Soil = { a: [0, 0, 1], tint: new THREE.Color(GROUND_TINT.forest) };
+
+const smooth = (x: number, from: number, to: number) => { const t = Math.max(0, Math.min(1, (x - from) / (to - from))); return t * t * (3 - 2 * t); };
+
+/** What a cell of the board's edge is, taken outwards: grass unless it is woods or meadow. */
+const soilOf = (c: TerrainCell): Soil => c.type === 'forest' ? FOREST : c.type === 'tall_grass' || c.yard === 'garden' || c.yard === 'orchard' ? FIELD : PASTURE;
+
+export interface OuterLand { rgb: [number, number, number]; a: [number, number, number] }
+
+/**
+ * Ground colour and surface weights at a point beyond the board: the soil of the board's edge cells taken
+ * outwards (the four cells round the point, blended as the board's own ground blends them), turning to pasture
+ * over the first six cells (further out an isolated wood or meadow cell would show as a long stripe); the farmland over it is drawn per pixel (farmland.ts).
+ */
+export function outerLand(terrain: TerrainCell[][], gx: number, gz: number, o: OuterLand) {
+  const cell = (cx: number, cz: number) => terrain[Math.max(0, Math.min(H - 1, cz))][Math.max(0, Math.min(W - 1, cx))];
+  const u = gx - .5, v = gz - .5, ix = Math.floor(u), iz = Math.floor(v), fx = u - ix, fz = v - iz;
+  const parts: Array<[Soil, number]> = [
+    [soilOf(cell(ix, iz)), (1 - fx) * (1 - fz)], [soilOf(cell(ix + 1, iz)), fx * (1 - fz)],
+    [soilOf(cell(ix, iz + 1)), (1 - fx) * fz], [soilOf(cell(ix + 1, iz + 1)), fx * fz],
+  ];
+  const m = smooth(outerDistance(gx, gz), .5, 6);
+  o.a[0] = o.a[1] = o.a[2] = 0; o.rgb[0] = o.rgb[1] = o.rgb[2] = 0;
+  for (const [s, w0] of [...parts.map(([s, w]) => [s, w * (1 - m)] as [Soil, number]), [PASTURE, m] as [Soil, number]]) {
+    if (w0 <= 0) continue;
+    o.a[0] += s.a[0] * w0; o.a[1] += s.a[1] * w0; o.a[2] += s.a[2] * w0;
+    o.rgb[0] += s.tint.r * w0; o.rgb[1] += s.tint.g * w0; o.rgb[2] += s.tint.b * w0;
+  }
+  // The same patchiness as the board's ground.
+  const tone = groundTone(gx, gz);
+  o.rgb[0] = Math.min(1, o.rgb[0] * tone.light * tone.red);
+  o.rgb[1] = Math.min(1, o.rgb[1] * tone.light);
+  o.rgb[2] = Math.min(1, o.rgb[2] * tone.light * tone.blue);
+}
+
+/** The ground beyond the board as one mesh: heights, soil, colours and normals ready for the landscape material. */
+export function buildOuterGround(terrain: TerrainCell[][]): THREE.BufferGeometry {
+  const layout = outerLayout();
+  const n = layout.x.length;
+  const positions = new Float32Array(n * 3), colors = new Float32Array(n * 3), uvs = new Float32Array(n * 2);
+  const splatA = new Float32Array(n * 3), splatB = new Float32Array(n * 3);
+  const land: OuterLand = { rgb: [0, 0, 0], a: [0, 0, 0] };
+  for (let i = 0; i < n; i++) {
+    const gx = layout.x[i], gz = layout.z[i];
+    positions[i * 3] = gx; positions[i * 3 + 1] = outerHeight(terrain, gx, gz); positions[i * 3 + 2] = gz;
+    uvs[i * 2] = gx; uvs[i * 2 + 1] = gz;
+    outerLand(terrain, gx, gz, land);
+    colors.set(land.rgb, i * 3);
+    splatA.set(land.a, i * 3);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setAttribute('splatA', new THREE.BufferAttribute(splatA, 3));
+  geo.setAttribute('splatB', new THREE.BufferAttribute(splatB, 3));
+  geo.setIndex(layout.indices);
+  geo.computeVertexNormals();
+  return geo;
+}
