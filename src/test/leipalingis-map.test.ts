@@ -128,7 +128,9 @@ describe('Leipalingis geography and campaign access', () => {
       const end = path[path.length - 1]; expect(Math.hypot(end.x - goal.x, end.y - goal.y)).toBeLessThan(140);
     }
     const cells = terrain.flat();
-    expect(new Set(cells.flatMap(c => c.prop ? [c.prop] : []))).toEqual(new Set(['logs', 'hay', 'stone_wall', 'wreck', 'barricade', 'boulder', 'scrub']));
+    // The campaign map is the designed one: log piles at wood edges, the odd field boulder, hay by the barns and
+    // stone walls round the houses. (Wrecks, barricades and scrub are scattered only on the older skirmish maps.)
+    expect(new Set(cells.flatMap(c => c.prop ? [c.prop] : []))).toEqual(new Set(['logs', 'hay', 'stone_wall', 'boulder']));
     expect(cells.filter(c => c.prop).length).toBeGreaterThan(150);
   });
 });
