@@ -10,7 +10,8 @@ import { cellCoverScore, cellConcealmentScore, cellTacticalScore, scoreToColor }
 import { GroundSurface, WaterSheet, GrassTufts, GroundDetail, ShoreReeds } from './GroundSurface';
 import { Bridges } from './Bridges';
 import { GrassField } from './GrassField';
-import { GrassShells } from './GrassShells';
+import type { GrassLayers } from './grassLayers';
+import { useGrassShells } from './useGrassShells';
 import { TrackMarks } from './TrackMarks';
 import { RoadFurniture } from './RoadFurniture';
 import { Roadside } from './Roadside';
@@ -93,6 +94,8 @@ function TerrainMesh({ terrain, regional, highQuality }: { terrain: TerrainCell[
     new THREE.Vector3(s.x - 8, -5, s.y - 8), new THREE.Vector3(s.x + s.width + 8, 7, s.y + s.height + 8))), []);
   const [visible, setVisible] = useState<MapSection[]>([]);
   const previous = useRef('');
+  // The High setting's grass layers, drawn by each section on its own ground triangles.
+  const shells = useGrassShells(terrain, regional, highQuality);
   useFrame(() => {
     camera.updateMatrixWorld();
     frustum.setFromProjectionMatrix(matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
@@ -107,11 +110,11 @@ function TerrainMesh({ terrain, regional, highQuality }: { terrain: TerrainCell[
     <mesh position={[W / 2, -10, H / 2]} receiveShadow raycast={() => null}>
       <boxGeometry args={[W, 14, H]} /><meshStandardMaterial color="#6f6450" />
     </mesh>
-    {visible.map(section => <TerrainSection key={section.id} terrain={terrain} regional={regional} section={section} highQuality={highQuality} />)}
+    {visible.map(section => <TerrainSection key={section.id} terrain={terrain} regional={regional} section={section} highQuality={highQuality} shells={shells} />)}
   </group>;
 }
 
-function TerrainSection({ terrain, regional, section, highQuality }: { terrain: TerrainCell[][]; regional: boolean; section: MapSection; highQuality: boolean }) {
+function TerrainSection({ terrain, regional, section, highQuality, shells }: { terrain: TerrainCell[][]; regional: boolean; section: MapSection; highQuality: boolean; shells: GrassLayers | null }) {
   const groups = useMemo(() => {
     const byType: Record<string, { positions: [number, number, number][]; sizes: [number, number, number][] }> = {};
     for (let y = section.y; y < section.y + section.height; y++) for (let x = section.x; x < section.x + section.width; x++) {
@@ -129,7 +132,7 @@ function TerrainSection({ terrain, regional, section, highQuality }: { terrain: 
 
   return (
     <group>
-      <GroundSurface terrain={terrain} section={section} regional={regional} />
+      <GroundSurface terrain={terrain} section={section} regional={regional} shells={shells} />
       <WaterSheet terrain={terrain} section={section} />
       <Bridges terrain={terrain} section={section} />
       {/* Simple tall-grass blades; on High the layered grass and its tufts draw the meadows instead. */}
@@ -1816,7 +1819,6 @@ const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, input
         <DistantHills />
         <TerrainMesh terrain={terrain} regional={gameStateRef.current.mission.mapLayout === 'leipalingis_region'} highQuality={highQuality} />
         <GrassField terrain={terrain} highQuality={highQuality} />
-        {highQuality && <GrassShells terrain={terrain} highQuality={highQuality} regional={gameStateRef.current.mission.mapLayout === 'leipalingis_region'} />}
         <TrackMarks gameStateRef={gameStateRef} terrain={terrain} />
         {/* Signs, traffic lights, the roundabout's island and junction markings, by the Lithuanian road rules. */}
         {gameStateRef.current.mission.mapLayout === 'leipalingis_region' && <RoadFurniture gameStateRef={gameStateRef} terrain={terrain} />}
