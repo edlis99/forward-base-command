@@ -12,6 +12,7 @@ import type { GrassLayers } from './grassLayers';
 import { COVER_UV, grassMask, GROUND_ORDER, TUFTS_ORDER } from './groundCover';
 import { groundHeightAt, hash2, smoothShoreShare, WATER_DEPTH, waterBedHeightAt } from './terrainHeight';
 import { useLakeWaterMaterial } from './LakeWaterMaterial';
+import { refitInstances } from './instanceBounds';
 
 const W = MAP_COLS;
 const H = MAP_ROWS;
@@ -315,11 +316,10 @@ export function GroundDetail({ terrain, section }: { terrain: TerrainCell[][]; s
         col.copy(base).multiplyScalar(p.tint);
         rockRef.current!.setColorAt(i, col);
       });
-      rockRef.current.instanceMatrix.needsUpdate = true;
-      if (rockRef.current.instanceColor) rockRef.current.instanceColor.needsUpdate = true;
+      refitInstances(rockRef.current);
     }
     if (scrubRef.current) {
-      const base = new THREE.Color('#54622f');
+      const base = new THREE.Color('#677c3a');
       scrub.forEach((p, i) => {
         tmp.position.set(p.x, groundHeightAt(terrain, p.x, p.z) + p.sy * 0.6, p.z);
         tmp.scale.set(p.sx * 1.4, p.sy * 1.6, p.sz * 1.4);
@@ -329,8 +329,7 @@ export function GroundDetail({ terrain, section }: { terrain: TerrainCell[][]; s
         col.copy(base).multiplyScalar(p.tint);
         scrubRef.current!.setColorAt(i, col);
       });
-      scrubRef.current.instanceMatrix.needsUpdate = true;
-      if (scrubRef.current.instanceColor) scrubRef.current.instanceColor.needsUpdate = true;
+      refitInstances(scrubRef.current);
     }
   }, [rocks, scrub, terrain]);
 
@@ -344,8 +343,8 @@ export function GroundDetail({ terrain, section }: { terrain: TerrainCell[][]; s
       )}
       {scrub.length > 0 && (
         <instancedMesh key={`s${scrub.length}`} ref={scrubRef} args={[undefined, undefined, scrub.length]} castShadow raycast={() => null}>
-          <icosahedronGeometry args={[1, 0]} />
-          <meshStandardMaterial side={THREE.DoubleSide} roughness={0.95} />
+          <icosahedronGeometry args={[1, 2]} />
+          <meshStandardMaterial roughness={0.95} />
         </instancedMesh>
       )}
     </group>
