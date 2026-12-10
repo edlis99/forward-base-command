@@ -157,6 +157,39 @@ function mixSoil(o: OuterLand, s: Soil, w: number) {
   o.rgb[0] += s.tint.r * w; o.rgb[1] += s.tint.g * w; o.rgb[2] += s.tint.b * w;
 }
 
+/** How far (cells) the board's woods carry on beyond its edge before the countryside's own woods take over. */
+export const WOOD_REACH = 48;
+/** How far (cells) along the edge a point out there looks, for the share of woods it takes from the edge. */
+const WOOD_BLUR = 8;
+
+/**
+ * How much of a wood the board's edge hands on to the ground beyond it, at a point out there: 0 to 1. It is the share
+ * of the board's edge cells near the point (a few cells either way along the edge, the nearer the more) that are
+ * woods, fading out over WOOD_REACH cells; the farmland shader (farmland.ts) lets stands of trees stand where it is
+ * high, so a wood that reaches the board's edge goes on past it, thinning out, instead of stopping in a straight line
+ * there. Looking along the edge (not at one cell) keeps the join between woods and clearings from being ruled
+ * straight out across the countryside.
+ */
+export function outerWood(terrain: TerrainCell[][], gx: number, gz: number): number {
+  const fade = 1 - smooth(outerDistance(gx, gz), 4, WOOD_REACH);
+  if (fade <= 0) return 0;
+  const cell = (cx: number, cz: number) => terrain[Math.max(0, Math.min(H - 1, cz))][Math.max(0, Math.min(W - 1, cx))].type === 'forest' ? 1 : 0;
+  const outX = gx < 0 || gx >= W, outZ = gz < 0 || gz >= H;
+  const cx = Math.max(0, Math.min(W - 1, Math.floor(gx))), cz = Math.max(0, Math.min(H - 1, Math.floor(gz)));
+  // Along the edge the point faces: in x for the north and south edges, in z for the west and east ones; at a corner, the corner cell alone.
+  const rx = outZ && !outX ? WOOD_BLUR : 0, rz = outX && !outZ ? WOOD_BLUR : 0;
+  let sum = 0, weight = 0;
+  for (let dz = -rz; dz <= rz; dz += 2) {
+    const wz = 1 - Math.abs(dz) / (WOOD_BLUR + 2);
+    for (let dx = -rx; dx <= rx; dx += 2) {
+      const w = wz * (1 - Math.abs(dx) / (WOOD_BLUR + 2));
+      sum += w * cell(cx + dx, cz + dz);
+      weight += w;
+    }
+  }
+  return sum / weight * fade;
+}
+
 /**
  * The height of a mesh's own surface at a point of the ground plane, or NaN where it has none. Its triangles are
  * flat, which the height function they sample is not quite (a few decimetres in the coarse bands far out), so
@@ -198,7 +231,7 @@ export function buildOuterGround(terrain: TerrainCell[][]): THREE.BufferGeometry
   const layout = outerLayout();
   const n = layout.x.length;
   const positions = new Float32Array(n * 3), colors = new Float32Array(n * 3), uvs = new Float32Array(n * 2);
-  const splatA = new Float32Array(n * 3), splatB = new Float32Array(n * 3);
+  const splatA = new Float32Array(n * 3), splatB = new Float32Array(n * 3), edgeWood = new Float32Array(n);
   const land: OuterLand = { rgb: [0, 0, 0], a: [0, 0, 0] };
   for (let i = 0; i < n; i++) {
     const gx = layout.x[i], gz = layout.z[i];
@@ -207,6 +240,7 @@ export function buildOuterGround(terrain: TerrainCell[][]): THREE.BufferGeometry
     outerLand(terrain, gx, gz, land);
     colors.set(land.rgb, i * 3);
     splatA.set(land.a, i * 3);
+    edgeWood[i] = outerWood(terrain, gx, gz);
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
@@ -214,6 +248,7 @@ export function buildOuterGround(terrain: TerrainCell[][]): THREE.BufferGeometry
   geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geo.setAttribute('splatA', new THREE.BufferAttribute(splatA, 3));
   geo.setAttribute('splatB', new THREE.BufferAttribute(splatB, 3));
+  geo.setAttribute('edgeWood', new THREE.BufferAttribute(edgeWood, 1));
   geo.setIndex(layout.indices);
   geo.computeVertexNormals();
   return geo;
