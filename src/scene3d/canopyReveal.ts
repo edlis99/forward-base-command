@@ -1,10 +1,13 @@
 import * as THREE from 'three';
+import type { TerrainCell } from '../game/types';
 
 /**
  * See-through canopy, Broken Arrow style: leaves within REVEAL_RADIUS cells
  * above one of your soldiers are thinned into a fine stipple so you can see
- * troops in a wood. Only tree crowns use this; trunks, ground and shadows are
- * untouched. Positions are fed every frame by <CanopyReveal/> in Scene3D.
+ * troops in a wood, or in a hedge (the hedge bushes thin out the same way,
+ * within their own, smaller radius: see foliageMaterial.ts). Trunks, ground
+ * and shadows are untouched. Positions are fed every frame by <CanopyReveal/>
+ * in Scene3D.
  */
 export const MAX_REVEAL = 24;
 export const REVEAL_RADIUS = 2.2; // cells
@@ -37,4 +40,13 @@ export function canopyMaterial(): THREE.MeshStandardMaterial {
   };
   m.customProgramCacheKey = () => 'canopy-reveal-v1';
   return m;
+}
+
+/** Is a soldier at this point under leaves: in a wood or a hedge, or in the next cell to one? Only then are the leaves above him thinned. */
+export function underLeaves(terrain: TerrainCell[][], gx: number, gz: number): boolean {
+  const cx = Math.floor(gx), cz = Math.floor(gz);
+  return [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dz]) => {
+    const type = terrain[cz + dz]?.[cx + dx]?.type;
+    return type === 'forest' || type === 'hedgerow';
+  });
 }
