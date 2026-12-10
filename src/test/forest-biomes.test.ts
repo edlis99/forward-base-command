@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { pineProbability } from '../scene3d/RealisticVegetation';
+import { pineProbability } from '../scene3d/forestLayout';
 import { SETTLEMENTS } from '../game/maps/settlements';
 import { MAP_COLS, MAP_ROWS } from '../game/constants';
 
