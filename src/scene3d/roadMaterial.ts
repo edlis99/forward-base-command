@@ -5,6 +5,7 @@ import { LEIPALINGIS_ROADS, MapRoad } from '../game/maps/leipalingis';
 import { groundTex, SURFACES, TILE_CELLS } from './groundTextures';
 import { ambienceUniforms } from './ambienceUniforms';
 import { builtRoundabouts, trafficPlan } from './roadRules';
+import { roadExits } from './roadExits';
 
 // Each section's road data reaches this far past its edges, so filtering
 // never reveals a seam at section borders.
@@ -121,7 +122,29 @@ const DASH_PERIOD = 1;
 /** How round junction corners are (cells): the smooth union's reach. */
 const JUNCTION_FILLET = .5;
 
-interface RoadLine { pts: number[][]; s: number[]; hw: number; kind: number; id: number; minX: number; maxX: number; minZ: number; maxZ: number }
+/** Where a road that leaves the map runs on in the road data past the edge (cells): enough for its cut to lie wholly outside. */
+const EDGE_RUN = 3;
+
+interface RoadLine {
+  pts: number[][]; s: number[]; hw: number; kind: number; id: number; minX: number; maxX: number; minZ: number; maxZ: number;
+  /** The dash rhythm at the road's first and last point, and the way it grows going on out past them. */
+  ends: [{ s: number; step: number }, { s: number; step: number }];
+}
+
+/**
+ * A road's points with those at the map's edge carried on a little way out of it. The road data stops where its
+ * ground does, and a road clipped at the edge, ending there, was drawn with a round end and a notch where it
+ * meets the edge at a slant; carried on, it is cut by the edge itself.
+ */
+function carryPastEdge(points: number[][], u: number[]) {
+  const pts = points.slice(), along = u.slice();
+  for (const exit of roadExits(points)) {
+    const out = [exit.point[0] + exit.dir[0] * EDGE_RUN, exit.point[1] + exit.dir[1] * EDGE_RUN];
+    if (exit.atStart) { pts.unshift(out); along.unshift(along[0] - EDGE_RUN); }
+    else { pts.push(out); along.push(along[along.length - 1] + EDGE_RUN); }
+  }
+  return { pts, along };
+}
 
 /**
  * The road network as centre lines, with the distance along each (for its
@@ -165,18 +188,33 @@ function roadNetwork(): RoadLine[] {
       }
     }
   }
-  networkCache = lines.map(({ road, id, u, offset, sign }) => ({
-    pts: road.points, s: u.map(v => offset + sign * v), hw: roadHalfWidth(road), kind: roadKind(road), id,
-    minX: Math.min(...road.points.map(p => p[0])), maxX: Math.max(...road.points.map(p => p[0])),
-    minZ: Math.min(...road.points.map(p => p[1])), maxZ: Math.max(...road.points.map(p => p[1])),
-  }));
+  networkCache = lines.map(({ road, id, u, offset, sign }) => {
+    const { pts, along } = carryPastEdge(road.points, u);
+    return {
+      pts, s: along.map(v => offset + sign * v), hw: roadHalfWidth(road), kind: roadKind(road), id,
+      minX: Math.min(...pts.map(p => p[0])), maxX: Math.max(...pts.map(p => p[0])),
+      minZ: Math.min(...pts.map(p => p[1])), maxZ: Math.max(...pts.map(p => p[1])),
+      // Going on out past the first point the distance along the road falls, past the last it rises (times the chain's sign).
+      ends: [{ s: offset + sign * u[0], step: -sign }, { s: offset + sign * u[u.length - 1], step: sign }] as RoadLine['ends'],
+    };
+  });
   // Roundabouts' rings: asphalt with edge lines and no centre line (a dash rhythm of zero).
   trafficPlan().roundabouts.forEach((r, k) => {
     const pts = Array.from({ length: 49 }, (_, i) => [r.x + Math.cos(i / 48 * Math.PI * 2) * r.ring, r.y + Math.sin(i / 48 * Math.PI * 2) * r.ring]);
     networkCache!.push({ pts, s: pts.map(() => 0), hw: r.hw, kind: 4, id: 100000 + k,
-      minX: r.x - r.ring, maxX: r.x + r.ring, minZ: r.y - r.ring, maxZ: r.y + r.ring });
+      minX: r.x - r.ring, maxX: r.x + r.ring, minZ: r.y - r.ring, maxZ: r.y + r.ring,
+      ends: [{ s: 0, step: 0 }, { s: 0, step: 0 }] });
   });
   return networkCache;
+}
+
+/**
+ * Where the dashes of the centre line of road `index` (of the map's roads) stand at one of its ends: the distance
+ * along the road there (cells), and +1 or -1 for whether that distance grows or falls going on out past the end.
+ * A road carried on beyond the map's edge keeps its rhythm with them.
+ */
+export function roadDashEnd(index: number, atStart: boolean): { s: number; step: number } | undefined {
+  return roadNetwork().find(l => l.id === index)?.ends[atStart ? 0 : 1];
 }
 
 /**
@@ -201,6 +239,7 @@ export function createRoadData(section: MapSection, terrain?: TerrainCell[][]): 
   if (terrain) drivewaysIn(terrain, ox, oz, x1, z1).forEach((d, k) => lines.push({
     pts: [d.from, d.to], s: [0, 0], hw: d.paved ? .1 : .09, kind: d.paved ? 3 : 2, id: -1 - k,
     minX: Math.min(d.from[0], d.to[0]), maxX: Math.max(d.from[0], d.to[0]), minZ: Math.min(d.from[1], d.to[1]), maxZ: Math.max(d.from[1], d.to[1]),
+    ends: [{ s: 0, step: 0 }, { s: 0, step: 0 }],
   }));
   const edge = new Float32Array(n).fill(-ROAD_E_MAX), score = new Float32Array(n).fill(-Infinity);
   const across = new Float32Array(n), dash = new Float32Array(n).fill(1), kind = new Uint8Array(n);
@@ -339,11 +378,17 @@ function blur(src: Float32Array, W: number, H: number, r: number, passes = 2) {
  * Splat-blended Poly Haven landscape. Six diffuse maps are mixed per vertex
  * via splatA/splatB weights; normal/roughness come from a shared set, tiled
  * in world space so every map section lines up seamlessly.
+ *
+ * `roads` is a section's road data (createRoadData), or 'ribbon' for a road laid over the ground as a strip of
+ * its own (the roads beyond the map's edge, outerRoads.ts): the strip carries the road's fields as attributes
+ * (`roadA`: distance across it, half its width, kind, distance along it; `roadF`: how much of it shows) in place
+ * of the texture, and is drawn over the ground with its coverage as alpha, in the very same road surface.
  */
-export function landscapeMaterial(_grain: THREE.Texture, roads: THREE.Texture | undefined, section: MapSection,
+export function landscapeMaterial(_grain: THREE.Texture, roads: THREE.Texture | 'ribbon' | undefined, section: MapSection,
   cover?: { mask: THREE.Texture; uv: THREE.Vector2 } | { flat: number }) {
   // `mask`: where grass grows, as the map knows it. `flat`: the same share everywhere (the countryside beyond the board).
   const grass = cover && 'mask' in cover ? cover : undefined, flat = cover && 'flat' in cover ? cover.flat : undefined;
+  const ribbon = roads === 'ribbon', roadData = roads && roads !== 'ribbon' ? roads : undefined;
   const normal = groundTex('grass', 'normal');
   const rough = groundTex('dirt', 'roughness');
   normal.repeat.set(1 / TILE_CELLS, 1 / TILE_CELLS);
@@ -353,6 +398,12 @@ export function landscapeMaterial(_grain: THREE.Texture, roads: THREE.Texture | 
     roughnessMap: rough, roughness: 1, metalness: 0,
   });
   material.name = 'Poly Haven terrain';
+  if (ribbon) {
+    // Over the ground, not in it: blended, never writing depth, and nearer than the ground it lies on at any distance.
+    material.name = 'Poly Haven road';
+    material.transparent = true; material.depthWrite = false;
+    material.polygonOffset = true; material.polygonOffsetFactor = -2; material.polygonOffsetUnits = -2;
+  }
   // (Its roughness map has scattered near-mirror texels: on grass they caught the sun as specks.)
   const diffuse = SURFACES.map(s => groundTex(s, 'diffuse'));
   material.onBeforeCompile = shader => {
@@ -366,14 +417,19 @@ export function landscapeMaterial(_grain: THREE.Texture, roads: THREE.Texture | 
     shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = max(roughnessFactor, 0.88);');
     let begin = '#include <begin_vertex>\nvSplatA = splatA; vSplatB = splatB; gUv = position.xz * gTile;';
     if (roads) {
-      shader.uniforms.roadData = { value: roads };
-      shader.uniforms.roadOverlap = { value: roads.userData.overlap };
       shader.uniforms.asphaltNormal = { value: groundTex('asphalt', 'normal') };
       shader.uniforms.gravelNormal = { value: groundTex('gravel', 'normal') };
+    }
+    if (roadData) {
+      shader.uniforms.roadData = { value: roadData };
+      shader.uniforms.roadOverlap = { value: roadData.userData.overlap };
       shader.uniforms.roadBounds = { value: new THREE.Vector4(section.x - ROAD_GUTTER, section.y - ROAD_GUTTER,
         section.width + ROAD_GUTTER * 2, section.height + ROAD_GUTTER * 2) };
       shader.vertexShader = 'uniform vec4 roadBounds;\nvarying vec2 campaignUv;\n' + shader.vertexShader;
       begin += '\ncampaignUv = vec2((position.x - roadBounds.x) / roadBounds.z, (position.z - roadBounds.y) / roadBounds.w);';
+    } else if (ribbon) {
+      shader.vertexShader = 'attribute vec4 roadA;\nattribute float roadF;\nvarying vec4 vRoadA;\nvarying float vRoadF;\n' + shader.vertexShader;
+      begin += '\nvRoadA = roadA; vRoadF = roadF;';
     }
     shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', begin);
     shader.fragmentShader = SURFACES.map((_, i) => `uniform sampler2D gDiff${i};`).join('\n')
@@ -382,7 +438,8 @@ export function landscapeMaterial(_grain: THREE.Texture, roads: THREE.Texture | 
       + 'float rGauss(float x) { return exp(-x * x); }\n'
       + 'float cNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);\n'
       + '  return mix(mix(cHash(i), cHash(i + vec2(1.0, 0.0)), u.x), mix(cHash(i + vec2(0.0, 1.0)), cHash(i + vec2(1.0, 1.0)), u.x), u.y); }\n'
-      + (roads ? 'uniform sampler2D roadData;\nuniform sampler2D roadOverlap;\nuniform sampler2D asphaltNormal;\nuniform sampler2D gravelNormal;\nvarying vec2 campaignUv;\n' : '')
+      + (roadData ? 'uniform sampler2D roadData;\nuniform sampler2D roadOverlap;\nuniform sampler2D asphaltNormal;\nuniform sampler2D gravelNormal;\nvarying vec2 campaignUv;\n' : '')
+      + (ribbon ? 'uniform sampler2D asphaltNormal;\nuniform sampler2D gravelNormal;\nvarying vec4 vRoadA;\nvarying float vRoadF;\n' : '')
       + (grass ? 'uniform sampler2D gCover;\nuniform vec2 gCoverUv;\n' : '')
       + shader.fragmentShader;
     shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>', `
@@ -438,7 +495,11 @@ export function landscapeMaterial(_grain: THREE.Texture, roads: THREE.Texture | 
       // their patch, zooming out) no lighter patch shows.
       diffuseColor.rgb *= mix(1.0, 0.88, texture2D(gCover, gUv / gTile * gCoverUv).r);` : ''}
       ${flat !== undefined ? `diffuseColor.rgb *= ${(1 - 0.12 * flat).toFixed(3)};` : ''}
-      ${roads ? ROAD_SURFACE_GLSL : ''}
+      ${roads ? roadSurfaceGlsl(ribbon) : ''}
+      ${ribbon ? `
+      // A strip lying over the ground shows as much of it as there is road (and fades out at its far end).
+      diffuseColor.a *= roadCover * vRoadF;
+      if (diffuseColor.a < 0.004) discard;` : ''}
       // Drifting cloud shadows: big soft patches sliding slowly across the land.
       vec2 cw = gUv / gTile;
       float cloud = cNoise(cw * 0.012 + vec2(uTime * 0.006, uTime * 0.0025)) * 0.65 + cNoise(cw * 0.031 + vec2(uTime * 0.01, 0.0)) * 0.35;
@@ -458,7 +519,7 @@ export function landscapeMaterial(_grain: THREE.Texture, roads: THREE.Texture | 
         }`);
     }
   };
-  material.customProgramCacheKey = () => `polyhaven-landscape-v11-${roads ? 'r' : 'n'}${grass ? 'g' : ''}${flat !== undefined ? `f${flat}` : ''}`;
+  material.customProgramCacheKey = () => `polyhaven-landscape-v11-${roadData ? 'r' : ribbon ? 'b' : 'n'}${grass ? 'g' : ''}${flat !== undefined ? `f${flat}` : ''}`;
   return material;
 }
 
@@ -474,17 +535,26 @@ export function landscapeMaterial(_grain: THREE.Texture, roads: THREE.Texture | 
  * - Farm track: a worn, pale band with two dusty ruts, grass between them.
  * Edges fray with noise; detail finer than a pixel fades out zoomed out.
  * Sets roadW (how much road covers the point), roadRough and roadPaved for
- * the roughness and normal stages, and rw (world position in cells).
+ * the roughness and normal stages, roadCover (how much of the ground it hides: the alpha of a strip laid over
+ * it), and rw (world position in cells).
+ * The road's fields (how far in from its edge, where across it, its kind and the centre line's dashes) come from
+ * the section's road data, or for a strip laid over the ground from its own attributes.
  */
-const ROAD_SURFACE_GLSL = `
+const roadSurfaceGlsl = (ribbon: boolean) => `
+      ${ribbon ? `
+      float rE = vRoadA.y - abs(vRoadA.x);
+      float rAcross = clamp(vRoadA.x / vRoadA.y, -2.0, 2.0);
+      float rAlong = vRoadA.w / ${DASH_PERIOD.toFixed(1)};
+      // (The data's fields as a texture would hold them: kind over four, the dash as a triangle wave.)
+      vec4 rd = vec4(0.0, 0.0, vRoadA.z / 4.0, abs(2.0 * (rAlong - floor(rAlong)) - 1.0));` : `
       vec4 rd = texture2D(roadData, campaignUv);
       float rE = (rd.r - 0.5) * ${(2 * ROAD_E_MAX).toFixed(2)};
-      float rAcross = (rd.g - 0.5) * 4.0;
+      float rAcross = (rd.g - 0.5) * 4.0;`}
       vec2 rw = gUv / gTile;
       // Derivatives outside any branch: cells per pixel, and the edge distance's rate.
       float rPx = length(fwidth(rw));
       float rAA = max(fwidth(rE), 1e-4);
-      float roadW = 0.0, roadRough = 1.0, roadPaved = 0.0;
+      float roadW = 0.0, roadRough = 1.0, roadPaved = 0.0, roadCover = 0.0;
       if (rE > -0.3) {
         float a = abs(rAcross);
         float kind = rd.b * 4.0;
@@ -509,7 +579,7 @@ const ROAD_SURFACE_GLSL = `
         vec3 asphalt = vec3(0.118, 0.12, 0.117) * mix(0.82, 1.12, age) * mix(1.0, aL, 0.55);
         // Wheels polish two paths in each lane; oil drips darken the middle of it. Fading out
         // where roads overlap or go round: there is no one lane there.
-        float lanes = 1.0 - smoothstep(0.0, 0.2, texture2D(roadOverlap, campaignUv).r);
+        float lanes = ${ribbon ? '1.0' : '1.0 - smoothstep(0.0, 0.2, texture2D(roadOverlap, campaignUv).r)'};
         float wheels = mix(rGauss((a - 0.45) / 0.15), rGauss((a - 0.29) / 0.09) + rGauss((a - 0.71) / 0.09), marked) * lanes;
         asphalt *= 1.0 + wheels * 0.11;
         float oil = mix(rGauss(a / 0.12), rGauss((a - 0.5) / 0.07), marked) * (0.5 + 0.5 * n1) * lanes;
@@ -556,6 +626,7 @@ const ROAD_SURFACE_GLSL = `
         diffuseColor.rgb = mix(diffuseColor.rgb, asphalt * paved + gravelC * gravel + trackC * track, carriage);
 
         roadW = max(carriage * (1.0 - track * (1.0 - trackDirt)), shoulder * 0.5);
+        roadCover = max(carriage, shoulder * (1.0 - track));
         roadPaved = paved;
         roadRough = mix(mix(0.95, 0.35, hole) * gravel + 0.93 * track + (0.88 - wheels * 0.1 - paint * 0.12) * paved, 0.95, shoulder * (1.0 - carriage));
       }`;

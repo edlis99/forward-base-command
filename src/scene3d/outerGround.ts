@@ -151,6 +151,42 @@ export function outerLand(terrain: TerrainCell[][], gx: number, gz: number, o: O
   o.rgb[2] = Math.min(1, o.rgb[2] * tone.light * tone.blue);
 }
 
+/**
+ * The height of a mesh's own surface at a point of the ground plane, or NaN where it has none. Its triangles are
+ * flat, which the height function they sample is not quite (a few decimetres in the coarse bands far out), so
+ * what is laid on the ground (roads) takes its height from the triangles, not from the function, and lies on them.
+ */
+export function surfaceSampler(geometry: THREE.BufferGeometry): (gx: number, gz: number) => number {
+  const pos = geometry.getAttribute('position').array, index = geometry.getIndex()!.array;
+  const BUCKET = 8;
+  const bucketOf = (bx: number, bz: number) => (bx + 4096) * 8192 + (bz + 4096);
+  const buckets = new Map<number, number[]>();
+  for (let t = 0; t < index.length; t += 3) {
+    const a = index[t] * 3, b = index[t + 1] * 3, c = index[t + 2] * 3;
+    const x0 = Math.floor(Math.min(pos[a], pos[b], pos[c]) / BUCKET), x1 = Math.floor(Math.max(pos[a], pos[b], pos[c]) / BUCKET);
+    const z0 = Math.floor(Math.min(pos[a + 2], pos[b + 2], pos[c + 2]) / BUCKET), z1 = Math.floor(Math.max(pos[a + 2], pos[b + 2], pos[c + 2]) / BUCKET);
+    for (let bz = z0; bz <= z1; bz++) for (let bx = x0; bx <= x1; bx++) {
+      const k = bucketOf(bx, bz), list = buckets.get(k);
+      if (list) list.push(t); else buckets.set(k, [t]);
+    }
+  }
+  return (gx, gz) => {
+    const list = buckets.get(bucketOf(Math.floor(gx / BUCKET), Math.floor(gz / BUCKET)));
+    if (!list) return NaN;
+    for (const t of list) {
+      const a = index[t] * 3, b = index[t + 1] * 3, c = index[t + 2] * 3;
+      // Barycentric weights of the point in the triangle, on the ground plane.
+      const ex = pos[b] - pos[a], ez = pos[b + 2] - pos[a + 2], fx = pos[c] - pos[a], fz = pos[c + 2] - pos[a + 2];
+      const det = ex * fz - ez * fx;
+      if (Math.abs(det) < 1e-12) continue;
+      const px = gx - pos[a], pz = gz - pos[a + 2];
+      const u = (px * fz - pz * fx) / det, v = (ex * pz - ez * px) / det;
+      if (u >= -1e-6 && v >= -1e-6 && u + v <= 1 + 1e-6) return pos[a + 1] + (pos[b + 1] - pos[a + 1]) * u + (pos[c + 1] - pos[a + 1]) * v;
+    }
+    return NaN;
+  };
+}
+
 /** The ground beyond the board as one mesh: heights, soil, colours and normals ready for the landscape material. */
 export function buildOuterGround(terrain: TerrainCell[][]): THREE.BufferGeometry {
   const layout = outerLayout();
