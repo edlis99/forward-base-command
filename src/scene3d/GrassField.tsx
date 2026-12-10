@@ -7,6 +7,7 @@ import { fbm, hash2 } from './terrainHeight';
 import { COVER_UV, meshHeight, ROAD_CLEARING, roadCell, trampleMap, TUFTS_ORDER } from './groundCover';
 import { roadEdgeAt } from './roadMaterial';
 import { ambienceUniforms } from './ambienceUniforms';
+import { viewFocus } from './viewFocus';
 
 const CARD = `${import.meta.env.BASE_URL}assets/nature/grass/Textures/grass_card.png`;
 /** Tufts show below this camera height (cells), fully from the lower one. */
@@ -106,6 +107,7 @@ function Tufts({ terrain }: { terrain: TerrainCell[][] }) {
   const { camera } = useThree();
   const card = useLoader(THREE.TextureLoader, CARD);
   const geometry = useMemo(tuftGeometry, []);
+  const focus = useRef({ x: 0, z: 0 });
   const uniforms = useMemo(() => ({ uCentre: { value: new THREE.Vector2() }, uRadius: { value: 10 }, uFade: { value: 0 },
     uTrample: { value: trampleMap(terrain).texture }, uCoverUv: { value: COVER_UV } }), [terrain]);
   const material = useMemo(() => {
@@ -203,7 +205,7 @@ function Tufts({ terrain }: { terrain: TerrainCell[][] }) {
 
   useFrame(() => {
     // Where the tactical camera looks on the ground, and how close it is.
-    const h = camera.position.y, cx = camera.position.x, cz = camera.position.z - h * .65;
+    const h = camera.position.y, { x: cx, z: cz } = viewFocus(camera, focus.current);
     const fade = 1 - THREE.MathUtils.smoothstep(h, FULL_BELOW, SHOW_BELOW);
     uniforms.uFade.value = fade;
     mesh.visible = fade > 0;

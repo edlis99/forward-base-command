@@ -7,6 +7,8 @@ import { MapSection } from './mapSections';
 import { createRoadData, landscapeMaterial } from './roadMaterial';
 import { makeGrainTexture } from './materials';
 import { buildGroundGeometry } from './groundGeometry';
+import { SectionShells } from './GrassShells';
+import type { GrassLayers } from './grassLayers';
 import { COVER_UV, grassMask, GROUND_ORDER, TUFTS_ORDER } from './groundCover';
 import { groundHeightAt, hash2, smoothShoreShare, WATER_DEPTH, waterBedHeightAt } from './terrainHeight';
 import { useLakeWaterMaterial } from './LakeWaterMaterial';
@@ -21,8 +23,10 @@ const H = MAP_ROWS;
  * chequerboard of squares. Colours and heights are bilinearly blended across
  * cell borders and perturbed with fractal noise, and vertex XZ positions are
  * jittered so no straight cell-aligned edges remain.
+ *
+ * With `shells` (the High setting's grass) the section's grass layers are drawn on this same geometry.
  */
-export function GroundSurface({ terrain, section, regional = false }: { terrain: TerrainCell[][]; section: MapSection; regional?: boolean }) {
+export function GroundSurface({ terrain, section, regional = false, shells = null }: { terrain: TerrainCell[][]; section: MapSection; regional?: boolean; shells?: GrassLayers | null }) {
   const geometry = useMemo(() => buildGroundGeometry(terrain, section, regional), [terrain, regional, section]);
 
   const grain = useMemo(() => makeGrainTexture(1.6), []);
@@ -34,9 +38,12 @@ export function GroundSurface({ terrain, section, regional = false }: { terrain:
   useEffect(() => () => { geometry.dispose(); }, [geometry]);
   useEffect(() => () => grain.dispose(), [grain]);
   return (
-    <mesh geometry={geometry} receiveShadow raycast={() => null} renderOrder={GROUND_ORDER}>
-      <primitive object={material} attach="material" />
-    </mesh>
+    <>
+      <mesh geometry={geometry} receiveShadow raycast={() => null} renderOrder={GROUND_ORDER}>
+        <primitive object={material} attach="material" />
+      </mesh>
+      {shells && <SectionShells geometry={geometry} section={section} shells={shells} />}
+    </>
   );
 }
 

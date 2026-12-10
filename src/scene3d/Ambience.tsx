@@ -7,6 +7,7 @@ import { SETTLEMENTS } from '../game/maps/settlements';
 import { groundHeightAt, hash2 } from './terrainHeight';
 import { ambienceUniforms } from './ambienceUniforms';
 import { chimneyOf, METRE } from './villagePlans';
+import { viewFocus } from './viewFocus';
 
 /**
  * The "living map": chimney smoke, birds over the countryside, and ambient
@@ -136,6 +137,7 @@ export function AmbientSound({ gameStateRef }: { gameStateRef: React.MutableRefO
   const seen = useRef(new WeakSet<object>());
   const nextSample = useRef(15);
   const lastShots = useRef<number[]>([]);
+  const focus = useRef({ x: 0, z: 0 });
   useEffect(() => {
     let muted = false;
     const start = async () => {
@@ -175,7 +177,7 @@ export function AmbientSound({ gameStateRef }: { gameStateRef: React.MutableRefO
     const height = Math.min(1, camera.position.y / 200);
     a.wind.gain.setTargetAtTime(.03 + .05 * height + .03 * (Math.sin(now * .23) * .5 + .5) * (Math.sin(now * .07) * .5 + .5), now, .8);
     // gunfire
-    const camX = camera.position.x, camZ = camera.position.z - camera.position.y * .55 / .85;
+    const { x: camX, z: camZ } = viewFocus(camera, focus.current);
     lastShots.current = lastShots.current.filter(t => now - t < 1);
     for (const p of state.projectiles) {
       if (seen.current.has(p)) continue;
