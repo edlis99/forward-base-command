@@ -30,6 +30,7 @@ import { AmbienceClock, ChimneySmoke, Birds, AmbientSound } from './Ambience';
 import { SettlementLabelPositions } from './SettlementLabels';
 import { RuralBuildingsAndProps } from './Environment';
 import { RealisticVegetation } from './RealisticVegetation';
+import { refitInstances } from './instanceBounds';
 import { getTerrainAt } from '../game/terrain';
 import { EffectsLayer } from './CombatFx';
 import { factionFor } from '../game/factions';
@@ -234,7 +235,7 @@ function TrenchInstances({ terrain, section }: { terrain: TerrainCell[][]; secti
         tmp.updateMatrix();
         floorRef.current.setMatrixAt(i, tmp.matrix);
       }
-      floorRef.current.instanceMatrix.needsUpdate = true;
+      refitInstances(floorRef.current);
     }
 
     // Firing step: narrow raised strip along the trench interior center
@@ -254,7 +255,7 @@ function TrenchInstances({ terrain, section }: { terrain: TerrainCell[][]; secti
         tmp.updateMatrix();
         stepRef.current.setMatrixAt(i, tmp.matrix);
       }
-      stepRef.current.instanceMatrix.needsUpdate = true;
+      refitInstances(stepRef.current);
     }
 
     // Parapets: 4 zig-zag segments per cell (2 sides × 2 halves), colored
@@ -332,10 +333,8 @@ function TrenchInstances({ terrain, section }: { terrain: TerrainCell[][]; secti
           cIdx++;
         }
       }
-      parapetRef.current.instanceMatrix.needsUpdate = true;
-      if (parapetRef.current.instanceColor) parapetRef.current.instanceColor.needsUpdate = true;
-      capRef.current.instanceMatrix.needsUpdate = true;
-      if (capRef.current.instanceColor) capRef.current.instanceColor.needsUpdate = true;
+      refitInstances(parapetRef.current);
+      refitInstances(capRef.current);
     }
   }, [cells, terrain]);
 
@@ -389,8 +388,7 @@ function InstancedTerrainGroup({ type, positions, sizes }: { type: string; posit
       col.copy(baseColor).multiplyScalar(tint);
       ref.current.setColorAt(i, col);
     }
-    ref.current.instanceMatrix.needsUpdate = true;
-    if (ref.current.instanceColor) ref.current.instanceColor.needsUpdate = true;
+    refitInstances(ref.current);
   }, [positions, sizes, count, baseColor]);
   return (
     <instancedMesh ref={ref} args={[undefined, undefined, count]} castShadow receiveShadow raycast={() => null}>
@@ -411,9 +409,10 @@ function HedgerowInstances({ terrain, section }: { terrain: TerrainCell[][]; sec
         out.push({
           x: x + 0.15 + ((a * 17) % 70) / 100,
           z: y + 0.15 + ((a * 29) % 70) / 100,
-          sx: 0.32 + ((a * 11) % 22) / 100,
-          sy: 0.72 + ((a * 7) % 40) / 100,
-          sz: 0.26 + ((a * 19) % 26) / 100,
+          // A hedge two or three soldiers high (a soldier is .27 of a cell), a cell or so across.
+          sx: 0.40 + ((a * 11) % 22) / 100,
+          sy: 0.40 + ((a * 7) % 20) / 100,
+          sz: 0.36 + ((a * 19) % 24) / 100,
           rot: ((a * 13) % 360) * Math.PI / 180,
           tint: 0.82 + ((a * 5) % 28) / 100,
         });
@@ -438,15 +437,14 @@ function HedgerowInstances({ terrain, section }: { terrain: TerrainCell[][]; sec
       col.copy(base).multiplyScalar(b.tint);
       ref.current.setColorAt(i, col);
     }
-    ref.current.instanceMatrix.needsUpdate = true;
-    if (ref.current.instanceColor) ref.current.instanceColor.needsUpdate = true;
+    refitInstances(ref.current);
   }, [bushes, terrain]);
 
   if (bushes.length === 0) return null;
   return (
     <instancedMesh ref={ref} args={[undefined, undefined, bushes.length]} castShadow receiveShadow raycast={() => null}>
-      <dodecahedronGeometry args={[1, 0]} />
-      <meshStandardMaterial color="#ffffff" flatShading roughness={0.95} />
+      <icosahedronGeometry args={[1, 2]} />
+      <meshStandardMaterial color="#ffffff" roughness={0.95} />
     </instancedMesh>
   );
 }
