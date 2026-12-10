@@ -2,6 +2,12 @@
 @tailwind components;
 @tailwind utilities;
 
+/* The loading screen's sliding bar, for the stage that has no percentage (LoadingOverlay). It moves by transform alone, which the browser animates off the main thread, so it keeps sliding while the page is busy building the battlefield. */
+@keyframes load-slide {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(250%); }
+}
+
 /* Definition of the design system. All colors, gradients, fonts, etc should be defined here. 
 All colors MUST be HSL.
 */

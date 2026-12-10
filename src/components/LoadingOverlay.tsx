@@ -20,7 +20,7 @@ const LoadingOverlay: React.FC<{ stage: LoadStage }> = ({ stage }) => {
       </div>
       <div className="mt-6 h-1 w-48 overflow-hidden bg-[#27372a]">
         {building
-          ? <div className="h-full w-2/5 bg-[#97be76] animate-pulse" />
+          ? <div className="h-full w-2/5 bg-[#97be76]" style={{ animation: 'load-slide 1.1s ease-in-out infinite' }} />
           : <div className="h-full bg-[#97be76] transition-[width] duration-200" style={{ width: `${percent}%` }} />}
       </div>
     </div>
