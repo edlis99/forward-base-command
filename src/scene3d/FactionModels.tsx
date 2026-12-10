@@ -442,9 +442,10 @@ function Fallback({ faction, type }: { faction: FactionId; type: UnitType }) {
 
 /**
  * A destroyed vehicle: its own model burnt black (materials replaced on this
- * copy only), with a rising smoke column and, at first, flames.
+ * copy only). Its smoke column and flames are the combat effects' (CombatFx),
+ * which follow the simulation's wreckage.
  */
-function Wreck({ children, height = .35 }: { children: React.ReactNode; height?: number }) {
+function Wreck({ children }: { children: React.ReactNode }) {
   const group = useRef<THREE.Group>(null);
   const burnt = useMemo(() => new Map<THREE.Material, THREE.Material>(), []);
   useFrame(() => {
@@ -465,43 +466,7 @@ function Wreck({ children, height = .35 }: { children: React.ReactNode; height?:
     });
   });
   useEffect(() => () => burnt.forEach(m => m.dispose()), [burnt]);
-  return <group>
-    <group ref={group}>{children}</group>
-    <WreckSmoke height={height} />
-  </group>;
-}
-
-const smokeGeometry = new THREE.SphereGeometry(1, 8, 6);
-function WreckSmoke({ height }: { height: number }) {
-  const puffs = useMemo(() => Array.from({ length: 7 }, (_, i) => ({
-    mesh: new THREE.Mesh(smokeGeometry, new THREE.MeshBasicMaterial({ color: '#2b2825', transparent: true, depthWrite: false, opacity: 0 })),
-    age: i / 7, drift: Math.random() * Math.PI * 2,
-  })), []);
-  const fire = useMemo(() => new THREE.Mesh(smokeGeometry, new THREE.MeshBasicMaterial({ color: '#ff8a2a', transparent: true, depthWrite: false, opacity: .8 })), []);
-  const age = useRef(0);
-  useEffect(() => () => { puffs.forEach(p => (p.mesh.material as THREE.Material).dispose()); (fire.material as THREE.Material).dispose(); }, [puffs, fire]);
-  useFrame((_, dt) => {
-    const step = animStep(dt);
-    const life = (age.current += step);
-    // Thick black smoke at first, thinning over a minute and a half.
-    const strength = Math.max(.15, 1 - life / 90);
-    for (const p of puffs) {
-      p.age += step / 4.5;
-      if (p.age > 1) { p.age -= 1; p.drift = Math.random() * Math.PI * 2; }
-      const a = p.age, r = .07 + a * .38;
-      p.mesh.position.set(Math.cos(p.drift) * a * .25, height + a * 1.6, Math.sin(p.drift) * a * .25);
-      p.mesh.scale.setScalar(r);
-      (p.mesh.material as THREE.MeshBasicMaterial).opacity = Math.sin(Math.PI * Math.min(1, a * 1.15)) * .5 * strength;
-    }
-    const flames = Math.max(0, 1 - life / 25);
-    fire.visible = flames > 0;
-    if (flames > 0 && step > 0) {
-      fire.position.set(0, height * .8, 0);
-      fire.scale.setScalar(.04 + (.03 + Math.random() * .03) * flames);
-      (fire.material as THREE.MeshBasicMaterial).opacity = (.4 + Math.random() * .3) * Math.min(1, flames * 2);
-    }
-  });
-  return <group>{puffs.map((p, i) => <primitive key={i} object={p.mesh} />)}<primitive object={fire} /></group>;
+  return <group ref={group}>{children}</group>;
 }
 
 export function FactionUnitModel({ faction, type, unit, aimAt, scale, wrecked }: {
@@ -516,7 +481,7 @@ export function FactionUnitModel({ faction, type, unit, aimAt, scale, wrecked }:
       {type === 'infantry' ? <ImportedInfantry faction={faction} unit={unit} scale={scale} /> : <ImportedTank faction={faction} unit={unit} aimAt={aimAt} wrecked={wrecked} />}
     </Suspense></ModelBoundary>;
   }
-  return wrecked && type !== 'infantry' ? <Wreck height={type === 'helicopter' ? .2 : .35}>{model}</Wreck> : <>{model}</>;
+  return wrecked && type !== 'infantry' ? <Wreck>{model}</Wreck> : <>{model}</>;
 }
 
 export function FactionPreview({ faction }: { faction: FactionId }) {

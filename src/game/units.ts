@@ -774,9 +774,10 @@ export function updateCombat(unit: Unit, dt: number, state: GameState): { killMs
     ? { ...target.pos }
     : { x: target.pos.x + (random(state) - 0.5) * 30, y: target.pos.y + (random(state) - 0.5) * 30 };
 
+  const flight = unit.type === 'tank' ? 0.4 : 0.2;
   state.projectiles.push({
     from: { ...unit.pos }, to: projTarget,
-    timer: unit.type === 'tank' ? 0.4 : 0.2,
+    timer: flight, life: flight,
     hit: isHit, crit: isCrit, team: unit.team, shooter: unit.type, targetType: target.type,
   });
   unit.attackTimer = unit.attackCooldown;
@@ -842,7 +843,7 @@ export function updateCombat(unit: Unit, dt: number, state: GameState): { killMs
         if (allyDist < 150) ally.morale = Math.max(0.1, ally.morale - 0.15);
       }
     }
-    state.explosions.push({ pos: { ...target.pos }, radius: 24, timer: 0.6, maxTimer: 0.6 });
+    state.explosions.push({ pos: { ...target.pos }, radius: 24, timer: 0.8, maxTimer: 0.8, kind: target.type });
     state.wreckage.push({ pos: { ...target.pos }, type: target.type, timer: 90, team: target.team });
     const critText = isCrit ? ' (CRIT)' : '';
     return {

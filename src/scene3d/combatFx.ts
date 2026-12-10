@@ -1,0 +1,160 @@
+import { CELL_SIZE } from '../game/constants';
+import type { Explosion, GameState, Projectile, UnitType, Wreckage } from '../game/types';
+import { ParticlePool, ParticleBuffers, GroundAt, Layer, WRECK_SMOKE, WreckFire, blast, burnWreck, impact, muzzleFlash } from './combatParticles';
+
+/**
+ * Turns the game's battle state into effects. Each shot fired, each shell landing, each unit destroyed and each
+ * burning wreck is noticed once as the scene draws, and spawns its particles into the pool (which carries them on
+ * by itself, so smoke outlives the shot that made it). Tracers are drawn straight from the live projectiles.
+ */
+const S = CELL_SIZE;
+
+/** Muzzle and aim-point heights above the ground (cells) by unit type. */
+const MUZZLE_HEIGHT: Record<UnitType, number> = { infantry: 0.11, tank: 0.12, apc: 0.12, helicopter: 1.05 };
+const AIM_HEIGHT: Record<UnitType, number> = { infantry: 0.08, tank: 0.09, apc: 0.08, helicopter: 1.05 };
+const muzzleHeight = (type?: UnitType) => type ? MUZZLE_HEIGHT[type] : 0.12;
+const aimHeight = (type?: UnitType) => type ? AIM_HEIGHT[type] : 0.08;
+/** How far ahead of the shooter's centre the muzzle is (world units): a tank's long gun, a rifle held at the shoulder. */
+const reachOf = (heavy: boolean, light: boolean) => heavy ? 18 : light ? 4 : 10;
+/** How long a tracer round lives when the shot does not say (seconds). */
+const defaultLife = (shooter?: UnitType) => shooter === 'tank' ? .4 : .2;
+
+/** Fraction of its life at which a round reaches its target, and the bolt's tail catches up (it is gone just after). */
+const TRAVEL = .7, TAIL_LAG = .2;
+
+/** A tiny seeded generator, so a battle looks the same each time it is replayed (and tests can count on it). */
+export function mulberry32(seed: number) {
+  let a = seed >>> 0;
+  return () => { a = (a + 0x6D2B79F5) >>> 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+
+export interface TracerBuffers {
+  /** x, y, z of the tail and of the head of each bolt. */
+  tail: Float32Array; head: Float32Array;
+  /** Width in cells. */
+  width: Float32Array;
+  /** r, g, b, a. */
+  color: Float32Array;
+}
+export const makeTracerBuffers = (capacity: number): TracerBuffers => ({
+  tail: new Float32Array(capacity * 3), head: new Float32Array(capacity * 3), width: new Float32Array(capacity), color: new Float32Array(capacity * 4),
+});
+
+const smooth = (a: number, b: number, x: number) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+const isHeavy = (p: Projectile, len: number) => p.shooter ? p.shooter === 'tank' : len > 135;
+
+export class FxDirector {
+  readonly pool: ParticlePool;
+  private rnd: () => number;
+  private state: GameState | null = null;
+  private frame = 0;
+  private shots = new Map<Projectile, { arrived: boolean; stamp: number }>();
+  private blasts = new WeakSet<Explosion>();
+  private wrecks = new Map<Wreckage, WreckFire & { stamp: number }>();
+
+  constructor(ground: GroundAt, readonly seed = 0x5eed, capacity = 900) {
+    this.pool = new ParticlePool(capacity, ground);
+    this.rnd = mulberry32(seed);
+  }
+
+  /** Sets the height sampler (the scene's terrain changes with the map). */
+  setGround(ground: GroundAt) { this.pool.ground = ground; }
+
+  /** Notices what is new in the battle this frame and moves the particles on by `step` game seconds (0 while paused). */
+  sync(state: GameState, step: number) {
+    if (state !== this.state) {
+      // A new battle: nothing of the old one carries over.
+      this.state = state; this.shots.clear(); this.wrecks.clear(); this.blasts = new WeakSet(); this.pool.clear();
+    }
+    const frame = ++this.frame, pool = this.pool, rnd = this.rnd;
+
+    for (const p of state.projectiles) {
+      let rec = this.shots.get(p);
+      if (!rec) { rec = { arrived: false, stamp: frame }; this.shots.set(p, rec); this.fire(p); }
+      rec.stamp = frame;
+      const life = p.life ?? defaultLife(p.shooter);
+      if (!rec.arrived && 1 - p.timer / life >= TRAVEL) { rec.arrived = true; this.land(p); }
+    }
+    // A round that left the list between two frames still lands.
+    for (const [p, rec] of this.shots) {
+      if (rec.stamp === frame) continue;
+      if (!rec.arrived) this.land(p);
+      this.shots.delete(p);
+    }
+
+    for (const e of state.explosions) {
+      if (this.blasts.has(e)) continue;
+      this.blasts.add(e);
+      blast(pool, rnd, { x: e.pos.x / S, z: e.pos.y / S, kind: e.kind ?? 'tank' });
+    }
+
+    for (const w of state.wreckage) {
+      if (w.type === 'infantry') continue;
+      let em = this.wrecks.get(w);
+      if (!em) { em = { smoke: 0, fire: 0, stamp: frame }; this.wrecks.set(w, em); }
+      em.stamp = frame;
+      if (step > 0 && this.wreckShows(state, w)) burnWreck(pool, rnd, em, { x: w.pos.x / S, z: w.pos.y / S, age: Math.max(0, WRECK_SMOKE - w.timer), heli: w.type === 'helicopter' }, step);
+    }
+    for (const [w, em] of this.wrecks) if (em.stamp !== frame) this.wrecks.delete(w);
+
+    pool.update(step);
+  }
+
+  /**
+   * A wreck smokes only where its hulk is drawn: an enemy vehicle that was never spotted burns unseen, so its
+   * smoke column does not give away what the fog hides (the model of a wreck follows the same rule).
+   */
+  private wreckShows(state: GameState, w: Wreckage) {
+    if (w.team === 'player') return true;
+    const dead = state.units.find(u => !u.alive && u.team === w.team && u.type === w.type && Math.abs(u.pos.x - w.pos.x) < 1 && Math.abs(u.pos.y - w.pos.y) < 1);
+    return dead ? dead.spottedByEnemy : true;
+  }
+
+  /** The muzzle flash and smoke of a round that has just been fired. */
+  private fire(p: Projectile) {
+    const dx = p.to.x - p.from.x, dy = p.to.y - p.from.y, len = Math.hypot(dx, dy) || 1;
+    const heavy = isHeavy(p, len), light = p.shooter === 'infantry', reach = reachOf(heavy, light);
+    const mx = (p.from.x + dx / len * reach) / S, mz = (p.from.y + dy / len * reach) / S;
+    muzzleFlash(this.pool, this.rnd, { x: mx, y: this.pool.ground(mx, mz) + muzzleHeight(p.shooter), z: mz, dx: dx / len, dz: dy / len, heavy, light, warm: p.team === 'player' ? 0 : 1 });
+  }
+
+  /** What the round does where it lands. */
+  private land(p: Projectile) {
+    const dx = p.to.x - p.from.x, dy = p.to.y - p.from.y, len = Math.hypot(dx, dy) || 1;
+    const heavy = isHeavy(p, len), light = p.shooter === 'infantry';
+    const x = p.to.x / S, z = p.to.y / S, g = this.pool.ground(x, z);
+    const armour = p.targetType === 'tank' || p.targetType === 'apc' || p.targetType === 'helicopter';
+    impact(this.pool, this.rnd, { x, y: p.hit ? g + aimHeight(p.targetType) : g + .03, z, hit: p.hit, crit: p.crit, heavy, light, armour });
+  }
+
+  /** Writes one batch of particles into the buffers (see ParticlePool.fill). */
+  fill(layer: Layer, out: ParticleBuffers, cam: { x: number; y: number; z: number }) { return this.pool.fill(layer, out, cam); }
+
+  /** Writes a bolt of light for every round in the air and returns how many. */
+  tracers(state: GameState, out: TracerBuffers, cam: { x: number; y: number; z: number }): number {
+    let count = 0;
+    const capacity = out.width.length;
+    for (const p of state.projectiles) {
+      if (count >= capacity) break;
+      const life = p.life ?? defaultLife(p.shooter), age = Math.max(0, Math.min(1, 1 - p.timer / life));
+      const head = Math.min(1, age / TRAVEL), tail = Math.max(0, Math.min(1, (age - TAIL_LAG) / TRAVEL));
+      if (tail >= 1) continue;
+      const dx = p.to.x - p.from.x, dy = p.to.y - p.from.y, len = Math.hypot(dx, dy) || 1, heavy = isHeavy(p, len), light = p.shooter === 'infantry';
+      const reach = reachOf(heavy, light);
+      const fx = (p.from.x + dx / len * reach) / S, fz = (p.from.y + dy / len * reach) / S, tx = p.to.x / S, tz = p.to.y / S;
+      const fy = this.pool.ground(fx, fz) + muzzleHeight(p.shooter), ty = this.pool.ground(tx, tz) + aimHeight(p.targetType);
+      const j = count * 3, c = count * 4;
+      out.tail[j] = fx + (tx - fx) * tail; out.tail[j + 1] = fy + (ty - fy) * tail; out.tail[j + 2] = fz + (tz - fz) * tail;
+      out.head[j] = fx + (tx - fx) * head; out.head[j + 1] = fy + (ty - fy) * head; out.head[j + 2] = fz + (tz - fz) * head;
+      // Wider with the camera's distance, so a bolt stays visible zoomed out; a shell is heavier than a bullet.
+      const mid = Math.hypot((fx + tx) / 2 - cam.x, (fy + ty) / 2 - cam.y, (fz + tz) / 2 - cam.z);
+      out.width[count] = (heavy ? .14 : light ? .07 : .1) * Math.max(1, Math.min(3.5, mid / 36));
+      // Friendly rounds are cool white-blue, enemy rounds hot orange.
+      const col = p.team === 'player' ? [.6, .9, 1.3] : [1.4, .6, .28];
+      out.color[c] = col[0]; out.color[c + 1] = col[1]; out.color[c + 2] = col[2];
+      out.color[c + 3] = smooth(0, .06, age) * (1 - smooth(.78, .9, age));
+      count++;
+    }
+    return count;
+  }
+}

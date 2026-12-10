@@ -67,7 +67,7 @@ The importer uses 12 bounded API requests, at most two concurrently. Raw respons
 | Gravel track | Base movement ×0.89; narrow woodland tracks may only admit infantry |
 | Grass shoulder | Ordinary off-road movement; wide vehicular road corridors remain clear of blocking props |
 | Mixed woodland | Slower infantry movement, concealment, impassable to ground vehicles |
-| Timber stack / stone wall / truck / barricade | Occupy and hold; reduces incoming accuracy and improves infantry cover |
+| Timber stack / stone wall / field boulder | Occupy and hold; reduces incoming accuracy and improves infantry cover (the older skirmish maps also scatter trucks and barricades) |
 | Hay bales | More concealment, less ballistic protection than stone walls |
 | Farmhouse / courtyard | Occupy and hold; can fire from the occupied cell, but buildings between shooter and target block LOS |
 | Trench | Existing strong infantry cover; vehicles route around it |

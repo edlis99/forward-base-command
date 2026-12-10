@@ -163,9 +163,12 @@ export interface Projectile {
   from: Position; to: Position; timer: number; hit: boolean; crit: boolean; team: Team;
   /** Who fired and at what (for drawing tracers and flashes at muzzle and target height). */
   shooter?: UnitType; targetType?: UnitType;
+  /** Seconds the round is in the air in all (its timer at the start), so the scene can tell how far along it is. */
+  life?: number;
 }
 export interface Wreckage { pos: Position; type: UnitType; timer: number; team: Team; }
-export interface Explosion { pos: Position; radius: number; timer: number; maxTimer: number; }
+/** A unit destroyed. What was destroyed decides how the scene draws it: a fireball and smoke for a vehicle, a puff of dirt for a soldier. */
+export interface Explosion { pos: Position; radius: number; timer: number; maxTimer: number; kind?: UnitType; }
 
 export interface EventLog {
   message: string; time: number;
