@@ -12,6 +12,7 @@ import { Bridges } from './Bridges';
 import { GrassField } from './GrassField';
 import type { GrassLayers } from './grassLayers';
 import { useGrassShells } from './useGrassShells';
+import { OuterGround } from './OuterGround';
 import { TrackMarks } from './TrackMarks';
 import { RoadFurniture } from './RoadFurniture';
 import { Roadside } from './Roadside';
@@ -1351,22 +1352,6 @@ function SelectionOverlayUpdater({ inputRef, overlayRef }: { inputRef: React.Mut
   return null;
 }
 
-// ---------- Countryside beyond the board ----------
-/** Four flat strips framing the map, so the board edge meets ground, not a void. */
-function OuterGround() {
-  const M = Math.max(W, H) * 2, e = 0.5;
-  const strips: [number, number, number, number][] = [
-    [-M / 2 + e, H / 2, M, H + 2 * M], [W + M / 2 - e, H / 2, M, H + 2 * M],
-    [W / 2, -M / 2 + e, W, M], [W / 2, H + M / 2 - e, W, M],
-  ];
-  return <group>{strips.map(([x, z, w, h], i) => (
-    <mesh key={i} rotation={[-Math.PI / 2, 0, 0]} position={[x, -0.15, z]} receiveShadow raycast={() => null}>
-      <planeGeometry args={[w, h]} />
-      <meshStandardMaterial color="#77894f" roughness={1} />
-    </mesh>
-  ))}</group>;
-}
-
 // ---------- Camera rig ----------
 // ---------- World scale ----------
 /**
@@ -1672,7 +1657,7 @@ const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, input
         <UnitBadgePositions gameStateRef={gameStateRef} elements={unitBadges} />
         <SettlementLabelPositions elements={settlementLabels} />
         <CameraRig inputRef={inputRef} gameStateRef={gameStateRef} />
-        <OuterGround />
+        <OuterGround terrain={terrain} />
         <DistantHills />
         <TerrainMesh terrain={terrain} regional={gameStateRef.current.mission.mapLayout === 'leipalingis_region'} highQuality={highQuality} />
         <GrassField terrain={terrain} highQuality={highQuality} />

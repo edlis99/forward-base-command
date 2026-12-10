@@ -16,7 +16,7 @@ const SUB = 2;
  * each cell, not the colour of the object standing on it — so a wall or a house
  * contributes trampled dirt, and forest contributes leaf litter.
  */
-const GROUND_TINT: Record<TerrainType | string, string> = {
+export const GROUND_TINT: Record<TerrainType | string, string> = {
   open: '#85905d',
   tall_grass: '#93a566',
   forest: '#556445',
@@ -37,6 +37,18 @@ const GROUND_TINT: Record<TerrainType | string, string> = {
 // truth shared with every layer that sits on the ground. Do not re-declare
 // them here or the mesh and the sampler will drift apart.
 
+
+/**
+ * The broad patchiness of the ground's colour at a point (global coordinates, so the ground beyond the board
+ * carries it on unbroken): how light it is (patches, a fine speckle), how far it leans ochre where the sun
+ * has bleached it (`red` up, `blue` down) and cool where it lies damp.
+ */
+export function groundTone(gx: number, gz: number) {
+  const patch = 0.95 + fbm(gx * 0.07, gz * 0.07) * 0.16;
+  const speckle = 0.98 + hash2(gx * SUB, gz * SUB) * 0.05;
+  const dry = fbm(gx * 0.05 + 11, gz * 0.05 + 7);
+  return { light: patch * speckle, red: 1 + (dry - 0.5) * 0.1, blue: 1 - (dry - 0.5) * 0.08 };
+}
 
 /** Build terrain geometry and matching material weights in world coordinates. */
 export function buildGroundGeometry(terrain: TerrainCell[][], section: MapSection, regional = false) {
@@ -143,14 +155,12 @@ export function buildGroundGeometry(terrain: TerrainCell[][], section: MapSectio
 
       // Colour variation: broad patchiness only, biased bright so no cell
       // darkens into a black blotch.
-      const patch = 0.95 + fbm(gx * 0.07, gz * 0.07) * 0.16;
-      const speckle = 0.98 + hash2(gx * SUB, gz * SUB) * 0.05;
-      const dry = fbm(gx * 0.05 + 11, gz * 0.05 + 7);
+      const tone = groundTone(gx, gz);
       // Wet ground is darker: the damp bank, and more so the bed under the water.
-      col.setRGB(r, g, b).multiplyScalar(patch * speckle * (1 - .3 * bed - .1 * wet));
+      col.setRGB(r, g, b).multiplyScalar(tone.light * (1 - .3 * bed - .1 * wet));
       // Sun-bleached patches lean ochre, damp hollows lean cool green.
-      col.r *= 1 + (dry - 0.5) * 0.1;
-      col.b *= 1 - (dry - 0.5) * 0.08;
+      col.r *= tone.red;
+      col.b *= tone.blue;
       colors[o] = Math.min(1, col.r); colors[o + 1] = Math.min(1, col.g); colors[o + 2] = Math.min(1, col.b);
 
     }
