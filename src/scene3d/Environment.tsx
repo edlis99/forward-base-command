@@ -63,7 +63,8 @@ function neutralTexture(source: THREE.Texture): THREE.Texture {
   if (cached) return cached;
   const image = source.image as CanvasImageSource | undefined, size = 512;
   const canvas = typeof document !== 'undefined' ? document.createElement('canvas') : null;
-  const ctx = canvas?.getContext('2d');
+  // Read back pixel by pixel below: a canvas kept in main memory (willReadFrequently) does not stall on the GPU to give them.
+  const ctx = canvas?.getContext('2d', { willReadFrequently: true });
   if (!canvas || !ctx || !image) return source;
   canvas.width = canvas.height = size;
   ctx.drawImage(image, 0, 0, size, size);

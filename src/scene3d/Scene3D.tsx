@@ -37,6 +37,7 @@ import { useDistMode } from './viewLod';
 import { ViewLodDriver } from './ViewLodDriver';
 import { DistForest } from './DistForest';
 import { QualityGovernor } from './QualityGovernor';
+import StartupGate from './StartupGate';
 import { QUALITY_LEVELS } from './qualityGovernor';
 import { hedgerowBushes } from './hedgerowBushes';
 import { getTerrainAt } from '../game/terrain';
@@ -80,6 +81,8 @@ interface SceneProps {
   gameStateRef: React.MutableRefObject<GameState>;
   inputRef: React.MutableRefObject<InputState>;
   onChange: () => void;
+  /** Called once the scene has drawn its first frames (the game lifts its loading screen). */
+  onReady?: () => void;
   /** Ref to the HTML overlay div used to draw the screen-space selection rectangle. */
   overlayRef: React.MutableRefObject<HTMLDivElement | null>;
 }
@@ -1600,7 +1603,7 @@ function TerrainReadout({ gameStateRef, inputRef }: Pick<SceneProps, 'gameStateR
 }
 
 // ---------- Scene root ----------
-const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, inputRef, onChange }) => {
+const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, inputRef, onChange, onReady }) => {
   const terrain = gameStateRef.current.terrain;
   // Shared height sampler used by every layer that only holds a gameStateRef.
   setActiveTerrain(terrain);
@@ -1608,6 +1611,8 @@ const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, input
   const [highQuality, setHighQuality] = useState(true);
   // The step the quality governor has taken High down by (0: none), when frames are slow (qualityGovernor.ts).
   const [quality, setQuality] = useState(0);
+  // The render loop starts once the shaders are built (StartupGate.tsx), behind the game's loading screen.
+  const [started, setStarted] = useState(false);
   const level = QUALITY_LEVELS[quality];
   const mapSize = highQuality ? level.shadowMap : 2048;
   const unitBadges = useRef(new Map<string, HTMLButtonElement>());
@@ -1617,6 +1622,7 @@ const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, input
     <div className="relative w-full h-full">
       <Canvas
         shadows="soft"
+        frameloop={started ? 'always' : 'never'}
         dpr={highQuality ? [1, 1.5] : [1, 1]}
         camera={{ position: [W / 2, 35, H / 2 + 20], fov: 50, far: 4500 }}
         onContextMenu={(e) => e.preventDefault()}
@@ -1670,6 +1676,7 @@ const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, input
         <MovementDebugLayer gameStateRef={gameStateRef} />
         {highQuality && level.post && <PostEffects occlusion={level.occlusion} />}
         <QualityGovernor active={highQuality} resetKey={highQuality} onLevel={setQuality} />
+        <StartupGate onLinked={() => setStarted(true)} onReady={onReady} />
         <CommandMarkersLayer gameStateRef={gameStateRef} />
         <EffectsLayer gameStateRef={gameStateRef} />
         <Ground gameStateRef={gameStateRef} inputRef={inputRef} onChange={onChange} />

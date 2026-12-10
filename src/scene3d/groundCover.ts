@@ -123,20 +123,31 @@ export function grassMask(terrain: TerrainCell[][], regional = true): THREE.Data
   }
   // With the roads cut out as drawn, their cells grow grass like the pasture
   // around them (whole bare cells left steps of bare ground along every road).
-  const cell = (x: number, y: number) => {
-    const c = terrain[Math.max(0, Math.min(MAP_ROWS - 1, y))]?.[Math.max(0, Math.min(MAP_COLS - 1, x))];
-    return roads && roadCell(c) ? PASTURE : grassOf(c);
-  };
+  // Each cell's cover and tallness are worked out once: the texel loop below reads four cells for each of its two
+  // million texels, and that was a second of start-up in function calls and throwaway objects.
+  const covers = new Float64Array(MAP_COLS * MAP_ROWS), talls = new Float64Array(MAP_COLS * MAP_ROWS);
+  for (let y = 0; y < MAP_ROWS; y++) for (let x = 0; x < MAP_COLS; x++) {
+    const c = terrain[y]?.[x], g = roads && roadCell(c) ? PASTURE : grassOf(c);
+    covers[y * MAP_COLS + x] = g.cover; talls[y * MAP_COLS + x] = g.tall;
+  }
+  // Where each texel's four cells lie, and how far between them it is (the same along every row and column).
+  const clampX = (x: number) => Math.max(0, Math.min(MAP_COLS - 1, x)), clampY = (y: number) => Math.max(0, Math.min(MAP_ROWS - 1, y));
+  const xa = new Int32Array(TW), xb = new Int32Array(TW), xf = new Float64Array(TW);
+  for (let tx = 0; tx < TW; tx++) {
+    const gx = (tx + .5) / COVER_RES - .5, x0 = Math.floor(gx);
+    xa[tx] = clampX(x0); xb[tx] = clampX(x0 + 1); xf[tx] = gx - x0;
+  }
   for (let ty = 0; ty < TH; ty++) {
     const gy = (ty + .5) / COVER_RES - .5, y0 = Math.floor(gy), fy = gy - y0;
+    const rowA = clampY(y0) * MAP_COLS, rowB = clampY(y0 + 1) * MAP_COLS;
     for (let tx = 0; tx < TW; tx++) {
-      const gx = (tx + .5) / COVER_RES - .5, x0 = Math.floor(gx), fx = gx - x0;
-      const a = cell(x0, y0), b = cell(x0 + 1, y0), c = cell(x0, y0 + 1), d = cell(x0 + 1, y0 + 1);
-      const mix = (k: 'cover' | 'tall') => (a[k] * (1 - fx) + b[k] * fx) * (1 - fy) + (c[k] * (1 - fx) + d[k] * fx) * fy;
+      const fx = xf[tx], ia = rowA + xa[tx], ib = rowA + xb[tx], ic = rowB + xa[tx], id = rowB + xb[tx];
+      const cover = (covers[ia] * (1 - fx) + covers[ib] * fx) * (1 - fy) + (covers[ic] * (1 - fx) + covers[id] * fx) * fy;
+      const tall = (talls[ia] * (1 - fx) + talls[ib] * fx) * (1 - fy) + (talls[ic] * (1 - fx) + talls[id] * fx) * fy;
       const road = roads ? roads[(ty * TW + tx) * 4 + 3] / 255 : 0;
       const o = (ty * TW + tx) * 2;
-      data[o] = Math.round(mix('cover') * (1 - road) * 255);
-      data[o + 1] = Math.round(mix('tall') * 255);
+      data[o] = Math.round(cover * (1 - road) * 255);
+      data[o + 1] = Math.round(tall * 255);
     }
   }
   tex = new THREE.DataTexture(data, TW, TH, THREE.RGFormat, THREE.UnsignedByteType);

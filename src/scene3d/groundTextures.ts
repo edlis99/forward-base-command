@@ -60,12 +60,16 @@ export function groundTex(surface: Surface, kind: 'diffuse' | 'normal' | 'roughn
 /** Start every ground map request and resolve only after real images decode.
  * Called before combat so players never see flat-colour placeholders switch to PBR.
  */
-export async function preloadGroundTextures(): Promise<void> {
+export async function preloadGroundTextures(onEach?: () => void): Promise<void> {
   for (const surface of SURFACES)
     for (const kind of ['diffuse', 'normal', 'roughness'] as const)
       groundTex(surface, kind);
-  await Promise.all(pending.values());
+  // `onEach` hears of every map as it arrives (the loading bar).
+  await Promise.all([...pending.values()].map(ready => ready.then(onEach)));
 }
+
+/** How many ground maps there are: three (colour, normal, roughness) for each soil. */
+export const GROUND_MAP_COUNT = SURFACES.length * 3;
 
 /** Which texture a cell's soil uses (visual only — no gameplay effect). */
 export function surfaceFor(c: TerrainCell, regional: boolean): Surface {

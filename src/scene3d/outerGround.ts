@@ -131,24 +131,30 @@ export interface OuterLand { rgb: [number, number, number]; a: [number, number, 
  * over the first six cells (further out an isolated wood or meadow cell would show as a long stripe); the farmland over it is drawn per pixel (farmland.ts).
  */
 export function outerLand(terrain: TerrainCell[][], gx: number, gz: number, o: OuterLand) {
-  const cell = (cx: number, cz: number) => terrain[Math.max(0, Math.min(H - 1, cz))][Math.max(0, Math.min(W - 1, cx))];
-  const u = gx - .5, v = gz - .5, ix = Math.floor(u), iz = Math.floor(v), fx = u - ix, fz = v - iz;
-  const parts: Array<[Soil, number]> = [
-    [soilOf(cell(ix, iz)), (1 - fx) * (1 - fz)], [soilOf(cell(ix + 1, iz)), fx * (1 - fz)],
-    [soilOf(cell(ix, iz + 1)), (1 - fx) * fz], [soilOf(cell(ix + 1, iz + 1)), fx * fz],
-  ];
   const m = smooth(outerDistance(gx, gz), .5, 6);
   o.a[0] = o.a[1] = o.a[2] = 0; o.rgb[0] = o.rgb[1] = o.rgb[2] = 0;
-  for (const [s, w0] of [...parts.map(([s, w]) => [s, w * (1 - m)] as [Soil, number]), [PASTURE, m] as [Soil, number]]) {
-    if (w0 <= 0) continue;
-    o.a[0] += s.a[0] * w0; o.a[1] += s.a[1] * w0; o.a[2] += s.a[2] * w0;
-    o.rgb[0] += s.tint.r * w0; o.rgb[1] += s.tint.g * w0; o.rgb[2] += s.tint.b * w0;
+  // Past six cells it is pasture alone: the board's edge cells are not even looked at.
+  if (m < 1) {
+    const cell = (cx: number, cz: number) => terrain[Math.max(0, Math.min(H - 1, cz))][Math.max(0, Math.min(W - 1, cx))];
+    const u = gx - .5, v = gz - .5, ix = Math.floor(u), iz = Math.floor(v), fx = u - ix, fz = v - iz;
+    mixSoil(o, soilOf(cell(ix, iz)), (1 - fx) * (1 - fz) * (1 - m));
+    mixSoil(o, soilOf(cell(ix + 1, iz)), fx * (1 - fz) * (1 - m));
+    mixSoil(o, soilOf(cell(ix, iz + 1)), (1 - fx) * fz * (1 - m));
+    mixSoil(o, soilOf(cell(ix + 1, iz + 1)), fx * fz * (1 - m));
   }
+  mixSoil(o, PASTURE, m);
   // The same patchiness as the board's ground.
   const tone = groundTone(gx, gz);
   o.rgb[0] = Math.min(1, o.rgb[0] * tone.light * tone.red);
   o.rgb[1] = Math.min(1, o.rgb[1] * tone.light);
   o.rgb[2] = Math.min(1, o.rgb[2] * tone.light * tone.blue);
+}
+
+/** Adds a soil to a blend, `w` parts of it (none for a weight of nothing). */
+function mixSoil(o: OuterLand, s: Soil, w: number) {
+  if (w <= 0) return;
+  o.a[0] += s.a[0] * w; o.a[1] += s.a[1] * w; o.a[2] += s.a[2] * w;
+  o.rgb[0] += s.tint.r * w; o.rgb[1] += s.tint.g * w; o.rgb[2] += s.tint.b * w;
 }
 
 /**
