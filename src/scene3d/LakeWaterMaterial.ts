@@ -2,6 +2,7 @@ import { useEffect, useMemo } from 'react';
 import { useLoader } from '@react-three/fiber';
 import * as THREE from 'three';
 import { ambienceUniforms } from './ambienceUniforms';
+import { glareShader } from './waterGlare';
 
 // Two genuinely seamless local normal maps; the wind direction and scales
 // deliberately differ to avoid obvious repeating tiles across wide lakes.
@@ -83,9 +84,13 @@ export function useLakeWaterMaterial(): THREE.MeshPhysicalMaterial {
         vec3 sun = normalize(mat3(viewMatrix) * vec3(0.68, 0.66, 0.34));
         float glint = pow(max(0.0, dot(reflect(-viewToEye, normal), sun)), 84.0);
         diffuseColor.rgb += vec3(0.55, 0.59, 0.50) * glint * 0.12;`,
+      ).replace(
+        '#include <opaque_fragment>',
+        // The sun on the clearcoat is far brighter than the screen can show: roll it off (waterGlare.ts).
+        `${glareShader()}#include <opaque_fragment>`,
       );
     };
-    water.customProgramCacheKey = () => 'inland-lake-water-v3';
+    water.customProgramCacheKey = () => 'inland-lake-water-v4';
     return water;
   }, [maps]);
   useEffect(() => () => material.dispose(), [material]);
