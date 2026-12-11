@@ -2,18 +2,16 @@ import React, { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState 
 import { useFrame, useLoader, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { canopyMaterial } from './canopyReveal';
-import { forestGeometry, type ForestSpecies, type ForestDetail } from './ForestMeshes';
+import { distCrown, forestGeometry, type ForestSpecies, type ForestDetail } from './ForestMeshes';
 import { ImportedPines } from './ImportedPines';
 import { viewFocus } from './viewFocus';
+import { distribute, speciesOrder, treeMatrix, treeTint, type TreePlacement } from './treePlacement';
+import { drawInShadowPassOnly, shadowOnlyMaterial } from './shadowOnly';
+import { useDistForest } from './viewLod';
 
-export interface TreePlacement {
-  x: number; y: number; z: number; size: number; width: number; yaw: number; rank: number;
-  /** Fixed species (village trees); forest trees take theirs from their rank. */
-  species?: ForestSpecies;
-}
+export type { TreePlacement } from './treePlacement';
 export type TreeSpecies = ForestSpecies;
 
-const speciesOrder: ForestSpecies[] = ['pine', 'spruce', 'birch', 'oak', 'alder', 'apple'];
 const ROOT = `${import.meta.env.BASE_URL}assets/nature`;
 const texturePaths = [
   'pine/Textures/pine_bark.png', 'trees/pine_leaves.png',
@@ -67,46 +65,25 @@ function useForestMaterials(): Materials {
   return result;
 }
 
-interface Positioned { key: string; tree: TreePlacement; }
-type SpeciesGroups = Record<ForestSpecies, Positioned[]>;
-function distribute(pine: TreePlacement[], broadleaf: TreePlacement[]): SpeciesGroups {
-  const result = { pine: [], spruce: [], birch: [], oak: [], alder: [], apple: [] } as SpeciesGroups;
-  pine.forEach((tree, index) => {
-    const species = tree.species ?? (tree.rank < .19 ? 'spruce' : 'pine');
-    result[species].push({ tree, key: `p${index}` });
-  });
-  broadleaf.forEach((tree, index) => {
-    const species = tree.species ?? (tree.rank < .48 ? 'birch' : tree.rank < .83 ? 'oak' : 'alder');
-    result[species].push({ tree, key: `b${index}` });
-  });
-  return result;
-}
-function InstanceGeometry({ trees, geometry, material, wood, leafShadows }: {
+function InstanceGeometry({ trees, geometry, material, wood, casts }: {
   trees: TreePlacement[];
   geometry: THREE.BufferGeometry;
-  material: THREE.MeshStandardMaterial;
+  material: THREE.Material;
   wood: boolean;
-  /** Leaves cast shadows too (High graphics): cut out leaf by leaf, as the crown is drawn. */
-  leafShadows: boolean;
+  /** Whether it casts the sun's shadow. */
+  casts: boolean;
 }) {
   const mesh = useRef<THREE.InstancedMesh>(null);
   useLayoutEffect(() => {
     if (!mesh.current) return;
     const dummy = new THREE.Object3D(), tint = new THREE.Color();
     trees.forEach((tree, i) => {
-      dummy.position.set(tree.x, tree.y, tree.z);
-      dummy.rotation.set(0, tree.yaw, 0);
       // The botanical meshes are normalized to one unit tall; the width is
       // independent so a broad oak crown never looks like a tall conifer.
-      dummy.scale.set(tree.width, tree.size, tree.width);
-      dummy.updateMatrix();
-      mesh.current!.setMatrixAt(i, dummy.matrix);
-      const shade = .85 + .18 * tree.rank;
+      mesh.current!.setMatrixAt(i, treeMatrix(tree, dummy));
       // Foliage varies a little in hue from tree to tree (yellower / bluer),
       // so a wood is not one flat green; bark only varies in brightness.
-      const hue = wood ? 0 : (((tree.rank * 7.31) % 1) - .5) * .1;
-      tint.setRGB(shade * (1 + hue), shade, shade * (1 - hue));
-      mesh.current!.setColorAt(i, tint);
+      mesh.current!.setColorAt(i, treeTint(tree, wood, tint));
     });
     mesh.current.instanceMatrix.needsUpdate = true;
     if (mesh.current.instanceColor) mesh.current.instanceColor.needsUpdate = true;
@@ -114,7 +91,28 @@ function InstanceGeometry({ trees, geometry, material, wood, leafShadows }: {
   }, [trees, wood]);
   if (!trees.length) return null;
   return <instancedMesh ref={mesh} args={[geometry, material, trees.length]}
-    castShadow={wood || leafShadows} receiveShadow={false} frustumCulled raycast={() => null} dispose={null} />;
+    castShadow={casts} receiveShadow={false} frustumCulled raycast={() => null} dispose={null} />;
+}
+
+/**
+ * A batch of crowns for the sun's shadow only: the far trees' shadows are cast by their closed crowns, thirty
+ * triangles a tree, where each tree's own branches and hundred leaf cards (258 triangles, alpha-tested, over a
+ * 4096-texel map) made the shadow pass the most expensive thing in the frame. A shadow is blurred over many texels
+ * anyway, and a leaf card is a fraction of one. Not drawn in the camera's pass at all (shadowOnly.ts).
+ */
+function CrownShadows({ trees, geometry }: { trees: TreePlacement[]; geometry: THREE.BufferGeometry }) {
+  const mesh = useRef<THREE.InstancedMesh>(null);
+  useLayoutEffect(() => {
+    const m = mesh.current;
+    if (!m) return;
+    const dummy = new THREE.Object3D();
+    trees.forEach((tree, i) => m.setMatrixAt(i, treeMatrix(tree, dummy)));
+    m.instanceMatrix.needsUpdate = true;
+    return drawInShadowPassOnly(m, trees.length);
+  }, [trees]);
+  if (!trees.length) return null;
+  return <instancedMesh ref={mesh} args={[geometry, shadowOnlyMaterial, trees.length]}
+    castShadow receiveShadow={false} frustumCulled raycast={() => null} dispose={null} />;
 }
 
 function MeshBatch({ species, detail, variant, trees, materials, leafShadows }: {
@@ -127,9 +125,11 @@ function MeshBatch({ species, detail, variant, trees, materials, leafShadows }: 
 }) {
   const mesh = forestGeometry(species, variant, detail);
   if (!trees.length) return null;
+  const near = detail === 'near';
   return <group name={`${species}-${detail}-mesh-${variant}`}>
-    <InstanceGeometry geometry={mesh.wood} material={materials.wood} trees={trees} wood leafShadows={leafShadows} />
-    <InstanceGeometry geometry={mesh.leaves} material={materials.foliage} trees={trees} wood={false} leafShadows={leafShadows} />
+    <InstanceGeometry geometry={mesh.wood} material={materials.wood} trees={trees} wood casts={near} />
+    <InstanceGeometry geometry={mesh.leaves} material={materials.foliage} trees={trees} wood={false} casts={near && leafShadows} />
+    {!near && leafShadows && <CrownShadows geometry={distCrown(species)} trees={trees} />}
   </group>;
 }
 
@@ -139,6 +139,11 @@ function LoadedForest({ pine, broadleaf, highQuality }: {
   const materials = useForestMaterials();
   const { camera } = useThree();
   const groups = useMemo(() => distribute(pine, broadleaf), [pine, broadleaf]);
+  // Zoomed far out the whole map's trees are drawn by one light layer (DistForest.tsx), and these meshes are
+  // hidden. A section that comes into view then builds none of them until the trees are wanted again.
+  const dist = useDistForest();
+  const [wanted, setWanted] = useState(!dist);
+  if (!dist && !wanted) setWanted(true);
   const [nearKeys, setNearKeys] = useState<string[]>([]);
   // Nearest few pines that use the 25k-triangle imported model (per section).
   const [importKeys, setImportKeys] = useState<string[]>([]);
@@ -146,6 +151,7 @@ function LoadedForest({ pine, broadleaf, highQuality }: {
   const checkTimer = useRef(0), focus = useRef({ x: 0, z: 0 });
   const lastKeys = useRef('');
   useFrame((_, delta) => {
+    if (dist) return;
     checkTimer.current += Math.min(.1, delta);
     if (checkTimer.current < .8) return;
     checkTimer.current = 0;
@@ -193,7 +199,8 @@ function LoadedForest({ pine, broadleaf, highQuality }: {
   // Near pines beyond the imported few use the procedural near mesh.
   const drawn = batches.map(batch => batch.species === 'pine' && batch.detail === 'near'
     ? { ...batch, trees: batch.trees.filter(tree => !isImported(tree)) } : batch);
-  return <group name="botanical-3d-forest-with-branch-meshes">
+  if (!wanted) return null;
+  return <group name="botanical-3d-forest-with-branch-meshes" visible={!dist}>
     {drawn.filter(batch => batch.trees.length > 0)
       .map(batch =>
         <MeshBatch key={`${batch.species}-${batch.detail}-${batch.variant}`}

@@ -217,3 +217,60 @@ export function forestGeometry(species: ForestSpecies, variant: number, detail: 
   if (!value) { value = createTree(species, variant, detail); cache.set(key, value); }
   return value;
 }
+
+/**
+ * The far crowns: what a tree is when it is a few pixels across (the view far out, DistForest.tsx). Branches and
+ * leaf cards cannot be told apart at that size, they only shimmer, so the whole tree is one closed crown of
+ * about thirty triangles, lighter underneath and lit on top like the real crowns, in the colour its leaf cards
+ * average to. Nothing here takes a texture, and one material draws every species.
+ */
+const CROWN_COLOUR: Record<ForestSpecies, string> = {
+  pine: '#597050', spruce: '#3a4e3c', birch: '#759048', oak: '#63793f', alder: '#55703a', apple: '#55703a',
+};
+/** [height, radius, light] of each ring of a crown, bottom to top; a radius of 0 closes the crown to a point. */
+const CROWN_PROFILE: Record<ForestSpecies, Array<[number, number, number]>> = {
+  pine: [[.50, .36, .7], [.66, .56, .86], [.88, .32, 1], [1, 0, 1]],
+  spruce: [[.12, .60, .66], [.40, .46, .84], [.72, .24, .96], [1, 0, 1]],
+  birch: [[.38, .28, .7], [.58, .42, .86], [.82, .34, 1], [1, 0, 1]],
+  oak: [[.36, .38, .7], [.56, .60, .88], [.80, .48, 1], [.98, 0, 1]],
+  alder: [[.40, .30, .7], [.60, .46, .86], [.84, .36, 1], [1, 0, 1]],
+  apple: [[.26, .42, .7], [.46, .62, .88], [.76, .46, 1], [.94, 0, 1]],
+};
+const CROWN_SIDES = 6;
+const crowns = new Map<ForestSpecies, THREE.BufferGeometry>();
+
+export function distCrown(species: ForestSpecies): THREE.BufferGeometry {
+  let geometry = crowns.get(species);
+  if (geometry) return geometry;
+  const base = new THREE.Color(CROWN_COLOUR[species]);
+  const positions: number[] = [], colours: number[] = [], indices: number[] = [];
+  const rings: number[][] = [];
+  for (const [y, radius, light] of CROWN_PROFILE[species]) {
+    const ring: number[] = [];
+    for (let side = 0; side < (radius > 0 ? CROWN_SIDES : 1); side++) {
+      const angle = side / CROWN_SIDES * Math.PI * 2;
+      ring.push(positions.length / 3);
+      positions.push(Math.cos(angle) * radius, y, Math.sin(angle) * radius);
+      colours.push(base.r * light, base.g * light, base.b * light);
+    }
+    rings.push(ring);
+  }
+  // Counter-clockwise from outside; the underside is left open (it is never in view, nor in the sun's).
+  for (let r = 0; r + 1 < rings.length; r++) {
+    const low = rings[r], high = rings[r + 1];
+    for (let side = 0; side < CROWN_SIDES; side++) {
+      const next = (side + 1) % CROWN_SIDES;
+      if (high.length === 1) indices.push(low[side], high[0], low[next]);
+      else indices.push(low[side], high[next], low[next], low[side], high[side], high[next]);
+    }
+  }
+  geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colours, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  geometry.computeBoundingSphere();
+  geometry.userData = { species, detail: 'dist', role: 'closed far crown' };
+  crowns.set(species, geometry);
+  return geometry;
+}

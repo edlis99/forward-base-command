@@ -14,6 +14,8 @@ import { groundHeightAt, hash2, smoothShoreShare, WATER_DEPTH, waterBedHeightAt 
 import { useLakeWaterMaterial } from './LakeWaterMaterial';
 import { refitInstances } from './instanceBounds';
 import { foliageMaterial } from './foliageMaterial';
+import { BUSH_FAR, BUSH_NEAR } from './bushGeometry';
+import { useDistMode } from './viewLod';
 
 const W = MAP_COLS;
 const H = MAP_ROWS;
@@ -302,6 +304,8 @@ export function GroundDetail({ terrain, section }: { terrain: TerrainCell[][]; s
   const scrubRef = React.useRef<THREE.InstancedMesh>(null);
   const rocks = useMemo(() => props.filter(p => p.kind === 0), [props]);
   const scrub = useMemo(() => props.filter(p => p.kind === 1), [props]);
+  // Far out, a bush is a pixel or two: its smaller ball does as well (viewLod.ts).
+  const far = useDistMode();
 
   React.useEffect(() => {
     const tmp = new THREE.Object3D();
@@ -343,10 +347,8 @@ export function GroundDetail({ terrain, section }: { terrain: TerrainCell[][]; s
         </instancedMesh>
       )}
       {scrub.length > 0 && (
-        <instancedMesh key={`s${scrub.length}`} ref={scrubRef} args={[undefined, undefined, scrub.length]} castShadow raycast={() => null}>
-          <icosahedronGeometry args={[1, 2]} />
-          <primitive object={foliageMaterial()} attach="material" />
-        </instancedMesh>
+        <instancedMesh key={`s${scrub.length}`} ref={scrubRef} args={[undefined, undefined, scrub.length]}
+          geometry={far ? BUSH_FAR : BUSH_NEAR} material={foliageMaterial()} castShadow raycast={() => null} />
       )}
     </group>
   );

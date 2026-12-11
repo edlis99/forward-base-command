@@ -141,13 +141,16 @@ const WATER_BEFORE_ROADS: Set<number> = (() => {
 const wetAt = (x: number, y: number) => WATER_BEFORE_ROADS.has(Math.floor(y) * MAP_COLS + Math.floor(x));
 
 function distToPath(x: number, y: number, path: Point[]) {
-  let best = Infinity;
+  // Straightening the crossings asks this millions of times: squared distances pick the nearest segment (no
+  // Math.hypot in the loop), and the distance itself is taken from that one segment alone.
+  let bestSq = Infinity, nearX = 0, nearY = 0;
   for (let i = 1; i < path.length; i++) {
-    const [ax, ay] = path[i - 1], [bx, by] = path[i], vx = bx - ax, vy = by - ay, l2 = vx * vx + vy * vy || 1;
-    const t = Math.max(0, Math.min(1, ((x - ax) * vx + (y - ay) * vy) / l2));
-    best = Math.min(best, Math.hypot(ax + vx * t - x, ay + vy * t - y));
+    const a = path[i - 1], b = path[i], ax = a[0], ay = a[1], vx = b[0] - ax, vy = b[1] - ay, l2 = vx * vx + vy * vy || 1;
+    const along = ((x - ax) * vx + (y - ay) * vy) / l2, t = along < 0 ? 0 : along > 1 ? 1 : along;
+    const dx = ax + vx * t - x, dy = ay + vy * t - y, sq = dx * dx + dy * dy;
+    if (sq < bestSq) { bestSq = sq; nearX = dx; nearY = dy; }
   }
-  return best;
+  return bestSq === Infinity ? Infinity : Math.hypot(nearX, nearY);
 }
 
 /**

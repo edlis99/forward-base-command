@@ -32,6 +32,13 @@ import { RuralBuildingsAndProps } from './Environment';
 import { RealisticVegetation } from './RealisticVegetation';
 import { refitInstances } from './instanceBounds';
 import { foliageMaterial } from './foliageMaterial';
+import { BUSH_FAR, BUSH_NEAR } from './bushGeometry';
+import { useDistMode } from './viewLod';
+import { ViewLodDriver } from './ViewLodDriver';
+import { DistForest } from './DistForest';
+import { QualityGovernor } from './QualityGovernor';
+import StartupGate from './StartupGate';
+import { QUALITY_LEVELS } from './qualityGovernor';
 import { hedgerowBushes } from './hedgerowBushes';
 import { getTerrainAt } from '../game/terrain';
 import { EffectsLayer } from './CombatFx';
@@ -74,6 +81,8 @@ interface SceneProps {
   gameStateRef: React.MutableRefObject<GameState>;
   inputRef: React.MutableRefObject<InputState>;
   onChange: () => void;
+  /** Called once the scene has drawn its first frames (the game lifts its loading screen). */
+  onReady?: () => void;
   /** Ref to the HTML overlay div used to draw the screen-space selection rectangle. */
   overlayRef: React.MutableRefObject<HTMLDivElement | null>;
 }
@@ -91,7 +100,7 @@ const FLAT_TYPES = new Set([
 
 // Only nearby sections allocate geometry, vegetation and road textures. Unit
 // simulation remains global: leaving the camera does not freeze a battle.
-function TerrainMesh({ terrain, regional, highQuality }: { terrain: TerrainCell[][]; regional: boolean; highQuality: boolean }) {
+function TerrainMesh({ terrain, regional, highQuality, grass }: { terrain: TerrainCell[][]; regional: boolean; highQuality: boolean; grass: boolean }) {
   const { camera, gl } = useThree();
   const frustum = useMemo(() => new THREE.Frustum(), []);
   const matrix = useMemo(() => new THREE.Matrix4(), []);
@@ -100,7 +109,7 @@ function TerrainMesh({ terrain, regional, highQuality }: { terrain: TerrainCell[
   const [visible, setVisible] = useState<MapSection[]>([]);
   const previous = useRef('');
   // The High setting's grass layers, drawn by each section on its own ground triangles.
-  const shells = useGrassShells(terrain, regional, highQuality);
+  const shells = useGrassShells(terrain, regional, highQuality && grass);
   useFrame(() => {
     camera.updateMatrixWorld();
     frustum.setFromProjectionMatrix(matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
@@ -422,12 +431,12 @@ function HedgerowInstances({ terrain, section }: { terrain: TerrainCell[][]; sec
     refitInstances(ref.current);
   }, [bushes, terrain]);
 
+  // Far out, a bush is a pixel or two: its smaller ball does as well (viewLod.ts).
+  const far = useDistMode();
   if (bushes.length === 0) return null;
   return (
-    <instancedMesh ref={ref} args={[undefined, undefined, bushes.length]} castShadow receiveShadow raycast={() => null}>
-      <icosahedronGeometry args={[1, 2]} />
-      <primitive object={foliageMaterial()} attach="material" />
-    </instancedMesh>
+    <instancedMesh ref={ref} args={[undefined, undefined, bushes.length]} geometry={far ? BUSH_FAR : BUSH_NEAR} material={foliageMaterial()}
+      castShadow receiveShadow raycast={() => null} />
   );
 }
 
@@ -1523,11 +1532,10 @@ const SUN_DISTANCE = 150, SUN_DEPTH = 70;
  * as the camera pans, and the bias follows the texel size: soldiers and
  * vehicles keep crisp shadows attached to their feet and tracks.
  */
-function SunLight({ high }: { high: boolean }) {
+function SunLight({ mapSize }: { mapSize: number }) {
   const { camera } = useThree();
   const ref = useRef<THREE.DirectionalLight>(null);
   const tmp = useMemo(() => ({ ndc: new THREE.Vector3(), dir: new THREE.Vector3(), p: new THREE.Vector3(), c: new THREE.Vector3() }), []);
-  const mapSize = high ? 4096 : 2048;
   useFrame(() => {
     const light = ref.current;
     if (!light) return;
@@ -1595,12 +1603,18 @@ function TerrainReadout({ gameStateRef, inputRef }: Pick<SceneProps, 'gameStateR
 }
 
 // ---------- Scene root ----------
-const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, inputRef, onChange }) => {
+const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, inputRef, onChange, onReady }) => {
   const terrain = gameStateRef.current.terrain;
   // Shared height sampler used by every layer that only holds a gameStateRef.
   setActiveTerrain(terrain);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const [highQuality, setHighQuality] = useState(true);
+  // The step the quality governor has taken High down by (0: none), when frames are slow (qualityGovernor.ts).
+  const [quality, setQuality] = useState(0);
+  // The render loop starts once the shaders are built (StartupGate.tsx), behind the game's loading screen.
+  const [started, setStarted] = useState(false);
+  const level = QUALITY_LEVELS[quality];
+  const mapSize = highQuality ? level.shadowMap : 2048;
   const unitBadges = useRef(new Map<string, HTMLButtonElement>());
   const settlementLabels = useRef(new Map<string, HTMLDivElement>());
 
@@ -1608,7 +1622,8 @@ const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, input
     <div className="relative w-full h-full">
       <Canvas
         shadows="soft"
-        dpr={highQuality ? [1, 2] : [1, 1]}
+        frameloop={started ? 'always' : 'never'}
+        dpr={highQuality ? [1, 1.5] : [1, 1]}
         camera={{ position: [W / 2, 35, H / 2 + 20], fov: 50, far: 4500 }}
         onContextMenu={(e) => e.preventDefault()}
         // An opaque canvas (alpha: false): the sky is drawn in the scene, so nothing behind the canvas
@@ -1628,7 +1643,7 @@ const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, input
         <hemisphereLight args={['#d4e2ea', '#4f5a3b', 0.55]} />
         <ambientLight intensity={0.12} />
         {/* Shadows follow the camera across the expanded region. */}
-        <SunLight key={String(highQuality)} high={highQuality} />
+        <SunLight key={mapSize} mapSize={mapSize} />
 
         {/* Cool counter-light from the opposite side to lift shadow interiors */}
         <directionalLight position={[-50, 40, -35]} intensity={0.25} color="#9fb6c8" />
@@ -1636,9 +1651,11 @@ const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, input
         <UnitBadgePositions gameStateRef={gameStateRef} elements={unitBadges} />
         <SettlementLabelPositions elements={settlementLabels} />
         <CameraRig inputRef={inputRef} gameStateRef={gameStateRef} />
+        <ViewLodDriver />
         <OuterGround terrain={terrain} regional={gameStateRef.current.mission.mapLayout === 'leipalingis_region'} />
         <DistantHills />
-        <TerrainMesh terrain={terrain} regional={gameStateRef.current.mission.mapLayout === 'leipalingis_region'} highQuality={highQuality} />
+        <TerrainMesh terrain={terrain} regional={gameStateRef.current.mission.mapLayout === 'leipalingis_region'} highQuality={highQuality} grass={level.grass} />
+        <DistForest terrain={terrain} highQuality={highQuality} />
         <GrassField terrain={terrain} highQuality={highQuality} />
         <TrackMarks gameStateRef={gameStateRef} terrain={terrain} />
         {/* Signs, traffic lights, the roundabout's island and junction markings, by the Lithuanian road rules. */}
@@ -1657,7 +1674,9 @@ const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, input
         <GhostContactsLayer gameStateRef={gameStateRef} />
         <PathsLayer gameStateRef={gameStateRef} />
         <MovementDebugLayer gameStateRef={gameStateRef} />
-        {highQuality && <PostEffects />}
+        {highQuality && level.post && <PostEffects occlusion={level.occlusion} />}
+        <QualityGovernor active={highQuality} resetKey={highQuality} onLevel={setQuality} />
+        <StartupGate onLinked={() => setStarted(true)} onReady={onReady} />
         <CommandMarkersLayer gameStateRef={gameStateRef} />
         <EffectsLayer gameStateRef={gameStateRef} />
         <Ground gameStateRef={gameStateRef} inputRef={inputRef} onChange={onChange} />
@@ -1686,7 +1705,7 @@ const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, input
       <CampaignMap gameStateRef={gameStateRef} inputRef={inputRef} />
       <TerrainReadout gameStateRef={gameStateRef} inputRef={inputRef} />
       <button onClick={() => setHighQuality(q => !q)} className="absolute left-3 bottom-[216px] text-[10px] font-mono px-2 py-1 border border-[#576954] bg-[#142018e6] text-[#cfddbc]">
-        Graphics: {highQuality ? 'High' : 'Standard'} · Home: focus troops
+        Graphics: {highQuality ? (quality ? `High (auto ${quality})` : 'High') : 'Standard'} · Home: focus troops
       </button>
       {/* Screen-space selection rectangle */}
       <div

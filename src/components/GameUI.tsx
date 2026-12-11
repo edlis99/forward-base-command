@@ -16,14 +16,23 @@ import MissionSummary from './MissionSummary';
 import { applyCommand, CommandResult } from '../game/commands';
 import { FactionId } from '../game/factions';
 import { preloadFirstBattleVisuals } from '../scene3d/preloadVisuals';
+import LoadingOverlay, { LoadStage } from './LoadingOverlay';
 
 type Phase = 'briefing' | 'deployment' | 'combat';
+
+/** Resolves once the screen has been painted, so a loading screen is seen before a long piece of work freezes the page. */
+const nextPaint = () => new Promise<void>(resolve => {
+  let done = false;
+  const finish = () => { if (!done) { done = true; resolve(); } };
+  requestAnimationFrame(() => requestAnimationFrame(finish));
+  setTimeout(finish, 150); // a hidden tab does not paint
+});
 
 const GameUI: React.FC = () => {
   const [phase, setPhase] = useState<Phase>('briefing');
   const [mission, setMission] = useState<MissionDef | null>(null);
   const [playerFaction, setPlayerFaction] = useState<FactionId>('aster');
-  const [loadingBattle, setLoadingBattle] = useState(false);
+  const [loadStage, setLoadStage] = useState<LoadStage | null>(null);
   const gameStateRef = useRef<GameState | null>(null);
   const inputRef = useRef<InputState>(createInputState());
   const [hudVersion, setHudVersion] = useState(0);
@@ -32,33 +41,57 @@ const GameUI: React.FC = () => {
 
   const triggerHudUpdate = useCallback(() => setHudVersion(v => v + 1), []);
 
+  // The first battle's files start arriving while the player reads the menu, so the deploy button waits only for the rest.
+  useEffect(() => {
+    const id = setTimeout(() => { void preloadFirstBattleVisuals(); }, 300);
+    return () => clearTimeout(id);
+  }, []);
+
+  /** Builds the battlefield behind the loading screen, which the 3D scene lifts once it has drawn its first frames. */
+  const startBattle = useCallback(async (m: MissionDef, ctx: DeploymentContext | undefined, faction: FactionId) => {
+    setLoadStage('build');
+    await nextPaint();
+    try {
+      inputRef.current = createInputState();
+      // Single-player: a fresh seed per game so battles differ; matches on a server pass an agreed seed instead.
+      gameStateRef.current = createInitialState(m, ctx, { seed: Math.floor(Math.random() * 0x7fffffff), playerFaction: faction });
+    } catch (error) {
+      setLoadStage(null); // a failed build must not leave the player behind the loading screen
+      throw error;
+    }
+    setPhase('combat');
+    triggerHudUpdate();
+  }, [triggerHudUpdate]);
+
   const openBriefing = useCallback(async (m: MissionDef, faction: FactionId) => {
     // Show a deliberate loading screen instead of rendering the old flat-colour
     // map and swapping in textures after combat has already started.
-    setLoadingBattle(true);
-    try { await preloadFirstBattleVisuals(); }
-    finally { setLoadingBattle(false); }
+    setLoadStage('download');
+    await preloadFirstBattleVisuals();
     setPlayerFaction(faction);
     setMission(m);
     if (m.id === 'raas') {
       // RAAS has fixed mains on both sides: no campaign deployment screen.
-      inputRef.current = createInputState();
-      gameStateRef.current = createInitialState(m, undefined, { seed: Math.floor(Math.random() * 0x7fffffff), playerFaction: faction });
-      setPhase('combat');
-      triggerHudUpdate();
+      await startBattle(m, undefined, faction);
       return;
     }
+    setLoadStage(null);
     setPhase('deployment');
-  }, [triggerHudUpdate]);
+  }, [startBattle]);
 
   const beginCombat = useCallback((ctx: DeploymentContext) => {
     if (!mission) return;
-    inputRef.current = createInputState();
-    // Single-player: a fresh seed per game so battles differ; matches on a server pass an agreed seed instead.
-    gameStateRef.current = createInitialState(mission, ctx, { seed: Math.floor(Math.random() * 0x7fffffff), playerFaction });
-    setPhase('combat');
-    triggerHudUpdate();
-  }, [mission, playerFaction, triggerHudUpdate]);
+    void startBattle(mission, ctx, playerFaction);
+  }, [mission, playerFaction, startBattle]);
+
+  /** The 3D scene has drawn its first frames: the loading screen goes. */
+  const sceneReady = useCallback(() => setLoadStage(null), []);
+  // Never trap the player behind it if the scene cannot report back.
+  useEffect(() => {
+    if (loadStage !== 'build' || phase !== 'combat') return;
+    const id = setTimeout(() => setLoadStage(null), 60000);
+    return () => clearTimeout(id);
+  }, [loadStage, phase]);
 
   const exitMission = useCallback(() => {
     cancelAnimationFrame(animRef.current);
@@ -168,12 +201,7 @@ const GameUI: React.FC = () => {
     return (
       <div className="relative w-full h-screen overflow-hidden">
         <MissionSelect onStart={openBriefing} faction={playerFaction} onFactionChange={setPlayerFaction} />
-        {loadingBattle && <div role="status" aria-live="polite"
-          className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-[#0b1511] text-[#c7ddb5] font-mono">
-          <div className="text-lg tracking-[0.2em]">PREPARING THE BATTLEFIELD</div>
-          <div className="mt-3 text-xs tracking-widest text-[#829779]">Loading forest models and ground textures…</div>
-          <div className="mt-6 h-1 w-48 overflow-hidden bg-[#27372a]"><div className="h-full w-2/5 bg-[#97be76] animate-pulse" /></div>
-        </div>}
+        {loadStage && <LoadingOverlay stage={loadStage} />}
       </div>
     );
   }
@@ -181,6 +209,7 @@ const GameUI: React.FC = () => {
     return (
       <div className="relative w-full h-screen overflow-hidden">
         <DeploymentScreen mission={mission} onStart={beginCombat} onBack={() => setPhase('briefing')} />
+        {loadStage && <LoadingOverlay stage={loadStage} />}
       </div>
     );
   }
@@ -191,6 +220,7 @@ const GameUI: React.FC = () => {
         gameStateRef={gameStateRef as React.MutableRefObject<GameState>}
         inputRef={inputRef}
         onChange={triggerHudUpdate}
+        onReady={sceneReady}
       />
       <GameHUD
         gameState={gameStateRef.current}
@@ -218,6 +248,7 @@ const GameUI: React.FC = () => {
           }}
         />
       )}
+      {loadStage && <LoadingOverlay stage={loadStage} />}
     </div>
   );
 };
