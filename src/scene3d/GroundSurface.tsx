@@ -10,7 +10,7 @@ import { buildGroundGeometry } from './groundGeometry';
 import { SectionShells } from './GrassShells';
 import type { GrassLayers } from './grassLayers';
 import { COVER_UV, grassMask, GROUND_ORDER, TUFTS_ORDER } from './groundCover';
-import { groundHeightAt, hash2, smoothShoreShare, WATER_DEPTH, waterBedHeightAt } from './terrainHeight';
+import { groundHeightAt, hash2, smoothShoreShare, spillPast, WATER_DEPTH, waterBedHeightAt } from './terrainHeight';
 import { useLakeWaterMaterial } from './LakeWaterMaterial';
 import { refitInstances } from './instanceBounds';
 import { foliageMaterial } from './foliageMaterial';
@@ -119,7 +119,8 @@ export function WaterSheet({ terrain, section }: { terrain: TerrainCell[][]; sec
           const quad = [corner(i, j), corner(i + 1, j), corner(i, j + 1), corner(i + 1, j + 1)];
           if (quad.some(c => c === null)) continue;
           [[i, j], [i + 1, j], [i, j + 1], [i + 1, j + 1]].forEach(([ci, cj], k) => {
-            positions.push(ci / 2, quad[k]![0], cj / 2);
+            // (At the board's edge the sheet runs on a little past it: see EDGE_SPILL.)
+            positions.push(spillPast(ci / 2, W), quad[k]![0], spillPast(cj / 2, H));
             shores.push(quad[k]![1]);
           });
           indices.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);

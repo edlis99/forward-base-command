@@ -7,8 +7,10 @@ import { buildGroundGeometry } from '../scene3d/groundGeometry';
 import { mapSections } from '../scene3d/mapSections';
 import { landscapeMaterial } from '../scene3d/roadMaterial';
 import { withFarmland } from '../scene3d/farmland';
+import type { TerrainCell } from '../game/types';
 import {
-  OUTER_BANDS, OUTER_FALLOFF, WOOD_REACH, buildOuterGround, outerDistance, outerHeight, outerLand, outerLayout, outerWood, plainHeight, type OuterLand,
+  EDGE_WATER_MAX, OUTER_BANDS, OUTER_FALLOFF, WOOD_REACH, buildOuterGround, edgeWaters, outerDistance, outerHeight, outerLand, outerLayout, outerWood, plainHeight,
+  type EdgeWater, type OuterLand,
 } from '../scene3d/outerGround';
 
 // The ground textures paint a stand-in image on a canvas until theirs loads; jsdom has no 2D canvas.
@@ -127,6 +129,60 @@ describe('the countryside beyond the board: height', () => {
     expect(lo).toBeGreaterThan(-1.5);
     expect(hi).toBeLessThan(3.5);
   });
+
+  describe('where the board\'s waters leave it', () => {
+    const waters = edgeWaters(terrain);
+    /** Height at `along` cells out from the edge, `s` cells to the side of the water's axis. */
+    const at = (w: EdgeWater, along: number, s: number, filled = true) =>
+      outerHeight(terrain, w.x + w.dx * along - w.dz * s, w.z + w.dz * along + w.dx * s, filled ? waters : []);
+
+    it('is the board\'s own ground at the edge, water or not, and with no waters it is what it always was', () => {
+      expect(waters.length).toBeGreaterThanOrEqual(2);
+      for (const w of waters) for (const s of [-w.half - 1, -w.half, 0, w.half, w.half + 1]) expect(at(w, 0, s), `${w.x},${w.z} ${s}`).toBe(at(w, 0, s, false));
+      expect(outerHeight(terrain, -20, 100, [])).toBe(outerHeight(terrain, -20, 100));
+    });
+
+    it('fills in the trench the extruded bed would make beyond the edge: a lake\'s within its rounded end, a stream\'s over some cells', () => {
+      for (const w of waters) {
+        // Well out, on the water's axis: higher than the bed the board's height function carries on (it is a hole there), though not by a cliff.
+        const rise = at(w, 20, 0) - at(w, 20, 0, false);
+        expect(rise, `${w.x},${w.z}`).toBeGreaterThan(.2);
+        expect(rise, `${w.x},${w.z}`).toBeLessThan(1);
+        // A stream keeps its first three cells as they are (it is the board's bed carried on, with the painted water over it); a lake's rises from the edge.
+        if (!w.lake) for (const along of [1, 2, 3]) expect(at(w, along, 0)).toBe(at(w, along, 0, false));
+        else expect(at(w, w.length, 0) - at(w, w.length, 0, false)).toBeGreaterThan(.2);
+      }
+    });
+
+    it('touches nothing beside the water: past its width and a margin the ground is as it was, at any distance', () => {
+      for (const w of waters) for (const along of [1, 5, 14, 30, 90]) for (const s of [-w.half - 3, w.half + 3, w.half + 12, -w.half - 40]) {
+        expect(at(w, along, s), `${w.x},${w.z} ${along},${s}`).toBe(at(w, along, s, false));
+      }
+    });
+
+    it('is smooth: it rises gently along the water, and is never steeper across it than the board\'s own banks are', () => {
+      /** The steepest half-cell step along the axis and beside it, and across the water at some distances from the edge. */
+      const steps = (w: EdgeWater, filled: boolean) => {
+        let along = 0, across = 0;
+        for (const s of [-w.half, -w.half / 2, 0, w.half / 2, w.half]) {
+          let last = at(w, 0, s, filled);
+          for (let a = .5; a <= 130; a += .5) { const h = at(w, a, s, filled); along = Math.max(along, Math.abs(h - last)); last = h; }
+        }
+        for (const a of [1, 4, 10, 25, 60]) {
+          let last = at(w, a, -w.half - 5, filled);
+          for (let s = -w.half - 4.5; s <= w.half + 5; s += .5) { const h = at(w, a, s, filled); across = Math.max(across, Math.abs(h - last)); last = h; }
+        }
+        return { along, across };
+      };
+      for (const w of waters) {
+        const was = steps(w, false), now = steps(w, true);
+        // Along the water the bed rises over several cells: no step of a tenth of a cell in half a cell anywhere.
+        expect(now.along, `${w.x},${w.z} along`).toBeLessThan(.1);
+        // Across it the steepest step is the board's own bank carried out from the edge (the fill leaves banks alone and only lifts the bed).
+        expect(now.across, `${w.x},${w.z} across`).toBeLessThanOrEqual(was.across + .01);
+      }
+    });
+  });
 });
 
 describe('the countryside beyond the board: soil', () => {
@@ -220,6 +276,76 @@ describe('the countryside beyond the board: the board\'s woods carrying on', () 
   });
 });
 
+describe('the countryside beyond the board: the waters the board\'s edge cuts', () => {
+  const blank = () => Array.from({ length: H }, () => Array.from({ length: W }, () => ({ type: 'open' }) as TerrainCell));
+
+  it('carries a stream that crosses an edge straight on, from the middle of its run of water cells', () => {
+    const t = blank();
+    for (let z = 50; z < 53; z++) t[z][0].type = 'water';
+    for (let z = 90; z < 94; z++) t[z][W - 1].type = 'water';
+    for (let x = 10; x < 13; x++) t[0][x].type = 'water';
+    for (let x = 200; x < 203; x++) t[H - 1][x].type = 'water';
+    const found = edgeWaters(t);
+    expect(found).toHaveLength(4);
+    expect(found.find(w => w.dx === -1)).toMatchObject({ x: 0, z: 51.5, dz: 0, half: 1.5, lake: false });
+    expect(found.find(w => w.dx === 1)).toMatchObject({ x: W, z: 92, dz: 0, half: 2, lake: false });
+    expect(found.find(w => w.dz === -1)).toMatchObject({ x: 11.5, z: 0, dx: 0, half: 1.5, lake: false });
+    expect(found.find(w => w.dz === 1)).toMatchObject({ x: 201.5, z: H, dx: 0, half: 1.5, lake: false });
+    // The widest first, and a stream runs on to the end of the countryside.
+    expect(found.map(w => w.half)).toEqual([2, 1.5, 1.5, 1.5]);
+    for (const w of found) expect(w.length).toBe(reach);
+  });
+
+  it('ends a lake the edge cuts in a rounded end just beyond it: water that wide is a lake, not a stream', () => {
+    const t = blank();
+    for (let x = 100; x < 109; x++) t[0][x].type = 'water';
+    const found = edgeWaters(t);
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({ lake: true, half: 4.5, dx: 0, dz: -1 });
+    expect(found[0].length).toBeGreaterThan(found[0].half);
+    expect(found[0].length).toBeLessThan(found[0].half * 2);
+  });
+
+  it('counts a bridge as water (the river runs on under it) and leaves water at a corner alone', () => {
+    const t = blank();
+    t[60][0].type = 'water';
+    t[61][0].bridge = {} as unknown as TerrainCell['bridge'];
+    expect(edgeWaters(t)).toMatchObject([{ x: 0, z: 61, half: 1 }]);
+    const corners = blank();
+    for (let x = 0; x < 5; x++) corners[0][x].type = 'water';
+    for (let z = H - 4; z < H; z++) corners[z][W - 1].type = 'water';
+    expect(edgeWaters(corners)).toEqual([]);
+    expect(edgeWaters(blank())).toEqual([]);
+  });
+
+  it('carries on no more than EDGE_WATER_MAX of them, the widest first', () => {
+    const t = blank();
+    for (let k = 0; k < 12; k++) for (let x = 10 + k * 20; x < 10 + k * 20 + 1 + (k % 3); x++) t[0][x].type = 'water';
+    const found = edgeWaters(t);
+    expect(found).toHaveLength(EDGE_WATER_MAX);
+    for (let i = 1; i < found.length; i++) expect(found[i].half).toBeLessThanOrEqual(found[i - 1].half);
+    expect(found[0].half).toBe(1.5);
+  });
+
+  it('finds, on the Leipalingis map, the rivers that leave it and the lake its edge cuts, each on a run of water at its edge', () => {
+    const found = edgeWaters(terrain);
+    expect(found.length).toBeGreaterThanOrEqual(2);
+    expect(found.some(w => !w.lake)).toBe(true);
+    const wet = (c: TerrainCell | undefined) => !!c && (c.type === 'water' || !!c.bridge);
+    for (const w of found) {
+      // The cell on the edge at distance `along` (cells) from the run's middle, along the edge.
+      const edgeCell = (along: number) => w.dx !== 0
+        ? terrain[Math.floor(w.z + along)]?.[w.dx < 0 ? 0 : W - 1]
+        : terrain[w.dz < 0 ? 0 : H - 1]?.[Math.floor(w.x + along)];
+      expect(wet(edgeCell(0)), 'the middle').toBe(true);
+      expect(wet(edgeCell(w.half - .5)), 'its far side').toBe(true);
+      expect(wet(edgeCell(-w.half + .5)), 'its near side').toBe(true);
+      expect(wet(edgeCell(w.half + .5)), 'past one end').toBe(false);
+      expect(wet(edgeCell(-w.half - .5)), 'past the other').toBe(false);
+    }
+  });
+});
+
 describe('the countryside beyond the board: the mesh', () => {
   const geo = buildOuterGround(terrain);
 
@@ -237,6 +363,21 @@ describe('the countryside beyond the board: the mesh', () => {
     }
     expect(most).toBeGreaterThan(.9);
     expect(beyond).toBe(0);
+  });
+
+  it('has the filled-in bed of the waters the edge cuts in its heights, so no trench runs on beyond them', () => {
+    const waters = edgeWaters(terrain), pos = geo.getAttribute('position');
+    expect(waters.length).toBeGreaterThanOrEqual(2);
+    let checked = 0, raised = 0;
+    for (let i = 0; i < pos.count; i += 7) {
+      const x = pos.getX(i), z = pos.getZ(i);
+      expect(pos.getY(i)).toBeCloseTo(outerHeight(terrain, x, z, waters), 5);
+      checked++;
+    }
+    // Some of the vertices lie in the filled beds: they are higher than the board's function alone would make them.
+    for (let i = 0; i < pos.count; i++) if (pos.getY(i) - outerHeight(terrain, pos.getX(i), pos.getZ(i)) > .1) raised++;
+    expect(checked).toBeGreaterThan(1000);
+    expect(raised).toBeGreaterThan(20);
   });
 
   it('carries what the landscape material reads, all finite, and normals that face up', () => {
@@ -282,10 +423,10 @@ describe('the countryside beyond the board: the mesh', () => {
 });
 
 describe('the farmland', () => {
-  /** The ground's fragment shader as three.js compiles it, with the farmland over it. */
-  function shader() {
+  /** The ground's fragment shader as three.js compiles it, with the farmland over it (and the waters the edge cuts, carried on). */
+  function shader(waters: EdgeWater[] = []) {
     const section = mapSections()[0];
-    const material = withFarmland(landscapeMaterial(new THREE.Texture(), undefined, section, { flat: 1 }), { w: W, h: H });
+    const material = withFarmland(landscapeMaterial(new THREE.Texture(), undefined, section, { flat: 1 }), { w: W, h: H }, waters);
     const compiled = { uniforms: {} as Record<string, { value: unknown }>, defines: {}, vertexShader: THREE.ShaderLib.standard.vertexShader, fragmentShader: THREE.ShaderLib.standard.fragmentShader };
     material.onBeforeCompile(compiled as unknown as THREE.WebGLProgramParametersWithUniforms, undefined as unknown as THREE.WebGLRenderer);
     return { material, compiled };
@@ -359,5 +500,94 @@ describe('the farmland', () => {
     expect(hashes[1][2]).toContain('3.7 + (sz0.x + 1.0) * 7.3 + sz0.y * 11.1');
     expect(hashes[2][2]).toContain('3.7 + sz0.x * 7.3 + (sz0.y + 1.0) * 11.1');
     expect(hashes[3][2]).toContain('3.7 + (sz0.x + 1.0) * 7.3 + (sz0.y + 1.0) * 11.1');
+  });
+
+  it('paints the waters the edge cuts over everything else, from uniforms: where each leaves, which way, how wide, how far', () => {
+    const waters: EdgeWater[] = [
+      { x: 17.5, z: H, dx: 0, dz: 1, half: 3.5, lake: true, length: 4.55 },
+      { x: 0, z: 120.5, dx: -1, dz: 0, half: 1.5, lake: false, length: 640 },
+    ];
+    const { compiled, material } = shader(waters), f = compiled.fragmentShader;
+    expect(f).toContain('#define STREAMS 2');
+    expect(f).toContain('uniform vec4 uStreamA[2];');
+    expect(f).toContain('uniform vec4 uStreamB[2];');
+    const a = compiled.uniforms.uStreamA.value as THREE.Vector4[], b = compiled.uniforms.uStreamB.value as THREE.Vector4[];
+    expect(a.map(v => v.toArray())).toEqual([[17.5, H, 0, 1], [0, 120.5, -1, 0]]);
+    expect(b.map(v => v.toArray().slice(0, 3))).toEqual([[3.5, 4.55, 1], [1.5, 640, 0]]);
+    // Each has a seed of its own (the course wanders by it).
+    expect(b[0].w).not.toBe(b[1].w);
+    for (const v of b) expect(Number.isFinite(v.w)).toBe(true);
+    // Painted last of all, so the woods and the fields lie under the water, and after the cloud shadows (the board's own water has none).
+    const at = f.indexOf('// Farmland beyond the board.'), snippet = f.slice(at, f.indexOf('// Drifting cloud shadows'));
+    expect(f.indexOf('uStreamA[si]')).toBeGreaterThan(f.indexOf('diffuseColor.rgb = mix(diffuseColor.rgb, canopy, wood);'));
+    expect(snippet).not.toContain('uStreamA[si]');
+    expect(material.customProgramCacheKey()).toContain('w2');
+    // Derivatives are still taken before any branch (the loop and what is in it use none).
+    expect(snippet.indexOf('fwidth')).toBeLessThan(snippet.indexOf('if ('));
+    const loop = f.slice(f.indexOf('for (int si'), f.indexOf('wcol, wat);'));
+    expect(loop).toContain('uStreamB[si]');
+    expect(loop).not.toContain('fwidth');
+  });
+
+  it('leaves the ground away from a water at once, and the reach it keeps across covers all the water can be and touch', () => {
+    const f = shader([{ x: 0, z: 120.5, dx: -1, dz: 0, half: 1.5, lake: false, length: 640 }]).compiled.fragmentShader;
+    const loop = f.slice(f.indexOf('for (int si'), f.indexOf('wcol, wat);')), gate = loop.indexOf('abs(lat) < sb.x * 1.31 + 6.6 + fPx');
+    expect(gate).toBeGreaterThan(-1);
+    // In the same test as the distance along the water, before any of the work (the wander, the width, the noise).
+    expect(loop.slice(0, gate)).toContain('al > 0.0 && al < sb.y');
+    for (const work of ['sin(', 'cNoise(', 'smoothstep(']) expect(loop.indexOf(work)).toBeGreaterThan(gate);
+    // The shader's own wander and width, as the loop has them: nothing a water paints (its width, the wander of its course, its bank
+    // and its soft edge) reaches past the gate, for any water, any distance along it, any seed and any pixel width.
+    const smooth = (a: number, b: number, x: number) => { const t = Math.min(Math.max((x - a) / (b - a), 0), 1); return t * t * (3 - 2 * t); };
+    for (const half of [0.5, 1.5, 3.5, 6]) for (let al = 0.1; al < 640; al += 1.7) for (let seed = 0; seed < 6.3; seed += 0.3) for (const noise of [0, 1]) for (const fPx of [0.05, 0.3, 0.6, 1, 3]) {
+      const wob = smooth(8, 80, al) * (Math.sin(al * 0.043 + seed) * 4 + Math.sin(al * 0.117 + seed * 2.3) * 1.6);
+      const jag = (noise - 0.5) * 0.25 * smooth(0, 6, al) * (1 - smooth(0.2, 0.6, fPx));
+      const hw = half * (1 + 0.18 * smooth(8, 40, al) * Math.sin(al * 0.071 + seed * 3.1) + jag);
+      const reach = Math.abs(wob) + hw + 0.6 + Math.max(0.2, fPx * 0.7), gateAt = half * 1.31 + 6.6 + fPx;
+      expect(reach).toBeLessThan(gateAt);
+    }
+  });
+
+  it('paints the waters straight after the cloud shadows, once, so the cloud shadows do not darken them', () => {
+    const cloudLine = 'diffuseColor.rgb *= 1.0 - smoothstep(0.52, 0.74, cloud) * 0.26;';
+    // The landscape material puts that line at the end of its cloud shadows, once...
+    const plain = THREE.ShaderLib.standard.fragmentShader;
+    const base = landscapeMaterial(new THREE.Texture(), undefined, mapSections()[0], { flat: 1 });
+    const probe = { uniforms: {}, defines: {}, vertexShader: THREE.ShaderLib.standard.vertexShader, fragmentShader: plain };
+    base.onBeforeCompile(probe as unknown as THREE.WebGLProgramParametersWithUniforms, undefined as unknown as THREE.WebGLRenderer);
+    expect(probe.fragmentShader.split(cloudLine)).toHaveLength(2);
+    // ...and the loop follows it directly (nothing of the cloud shadows after it, nor anything else of the ground's colour).
+    const waters: EdgeWater[] = [{ x: 0, z: 120.5, dx: -1, dz: 0, half: 1.5, lake: false, length: 640 }];
+    const f = shader(waters).compiled.fragmentShader, after = f.slice(f.indexOf(cloudLine) + cloudLine.length);
+    expect(f.split('for (int si')).toHaveLength(2);
+    expect(after.trimStart().startsWith('for (int si')).toBe(true);
+    // The water is not in the farmland's own part, which the cloud shadows fall on.
+    expect(f.slice(f.indexOf('// Farmland beyond the board.'), f.indexOf('// Drifting cloud shadows'))).not.toContain('wcol');
+  });
+
+  it('falls back to painting the waters with the farmland when the cloud shadows are not where it looks for them', () => {
+    const base = new THREE.MeshStandardMaterial();
+    base.onBeforeCompile = s => { s.fragmentShader = s.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\n// Drifting cloud shadows\n'); };
+    const material = withFarmland(base, { w: W, h: H }, [{ x: 0, z: 120.5, dx: -1, dz: 0, half: 1.5, lake: false, length: 640 }]);
+    const compiled = { uniforms: {} as Record<string, { value: unknown }>, defines: {}, vertexShader: THREE.ShaderLib.standard.vertexShader, fragmentShader: THREE.ShaderLib.standard.fragmentShader };
+    material.onBeforeCompile(compiled as unknown as THREE.WebGLProgramParametersWithUniforms, undefined as unknown as THREE.WebGLRenderer);
+    const f = compiled.fragmentShader;
+    expect(f.split('for (int si')).toHaveLength(2);
+    expect(f.indexOf('for (int si')).toBeGreaterThan(f.indexOf('// Farmland beyond the board.'));
+    expect(f.indexOf('for (int si')).toBeLessThan(f.indexOf('// Drifting cloud shadows'));
+  });
+
+  it('has a program of its own for each count of waters, and with none the loop is empty but the uniforms are still declared', () => {
+    const none = shader(), one = shader([{ x: 0, z: 120.5, dx: -1, dz: 0, half: 1.5, lake: false, length: 640 }]);
+    expect(none.compiled.fragmentShader).toContain('#define STREAMS 0');
+    expect(none.compiled.fragmentShader).toContain('uniform vec4 uStreamA[1];');
+    expect(none.compiled.uniforms.uStreamA.value).toHaveLength(1);
+    expect(none.material.customProgramCacheKey()).toContain('w0');
+    expect(one.material.customProgramCacheKey()).toContain('w1');
+    expect(one.material.customProgramCacheKey()).not.toBe(none.material.customProgramCacheKey());
+    // More than the most are not passed on (the arrays are only so long).
+    const many = shader(Array.from({ length: EDGE_WATER_MAX + 3 }, (_, i) => ({ x: i, z: 0, dx: 0, dz: -1, half: 1, lake: false, length: 640 })));
+    expect(many.compiled.fragmentShader).toContain(`#define STREAMS ${EDGE_WATER_MAX}`);
+    expect(many.compiled.uniforms.uStreamB.value).toHaveLength(EDGE_WATER_MAX);
   });
 });
