@@ -84,7 +84,7 @@ const STREAK_FRAGMENT = /* glsl */`
   }`;
 
 function createRig() {
-  const atlas = new THREE.DataTexture(buildAtlas(), ATLAS_W, ATLAS_H, THREE.RGBAFormat, THREE.UnsignedByteType);
+  const atlas = new THREE.DataTexture(buildAtlas() as Uint8Array<ArrayBuffer>, ATLAS_W, ATLAS_H, THREE.RGBAFormat, THREE.UnsignedByteType);
   atlas.colorSpace = THREE.SRGBColorSpace;
   atlas.magFilter = atlas.minFilter = THREE.LinearFilter;
   atlas.generateMipmaps = false;
