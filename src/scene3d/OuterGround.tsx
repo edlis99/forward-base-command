@@ -4,7 +4,7 @@ import { MAP_COLS, MAP_ROWS } from '../game/constants';
 import { landscapeMaterial } from './roadMaterial';
 import { makeGrainTexture } from './materials';
 import { GROUND_ORDER } from './groundCover';
-import { buildOuterGround } from './outerGround';
+import { buildOuterGround, edgeWaters } from './outerGround';
 import { buildOuterRoads } from './outerRoads';
 import { withFarmland } from './farmland';
 
@@ -20,8 +20,10 @@ export function OuterGround({ terrain, regional = false }: { terrain: TerrainCel
   const geometry = useMemo(() => buildOuterGround(terrain), [terrain]);
   const roads = useMemo(() => regional ? buildOuterRoads(terrain, geometry) : null, [regional, terrain, geometry]);
   const grain = useMemo(() => makeGrainTexture(1.6), []);
+  // The rivers and lakes the board's edge cuts go on across it, painted.
+  const waters = useMemo(() => edgeWaters(terrain), [terrain]);
   // Grass grows here as on the board's own pastures: the same depth of colour, with no layers drawn.
-  const material = useMemo(() => withFarmland(landscapeMaterial(grain, undefined, WHOLE, { flat: 1 }), { w: MAP_COLS, h: MAP_ROWS }), [grain]);
+  const material = useMemo(() => withFarmland(landscapeMaterial(grain, undefined, WHOLE, { flat: 1 }), { w: MAP_COLS, h: MAP_ROWS }, waters), [grain, waters]);
   // The roads lie over it in the same ground, so the grass beside them and between a track's ruts is the same.
   const roadMaterial = useMemo(() => roads ? landscapeMaterial(grain, 'ribbon', WHOLE, { flat: 1 }) : null, [grain, roads]);
   useEffect(() => () => geometry.dispose(), [geometry]);

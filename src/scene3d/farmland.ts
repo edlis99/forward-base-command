@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { EDGE_WATER_MAX, type EdgeWater } from './outerGround';
 
 /**
  * Farmland for the ground beyond the board, drawn per pixel over the landscape material so field edges stay
@@ -9,7 +10,8 @@ import * as THREE from 'three';
  * wide from afar, smooth crowns near). The first thirty cells from the board are its own pasture carried on; beyond
  * them the fields come in whole, one by one (a field's own distance decides, so none is cut across, and none meets
  * the board's edge in a hard line). Where the board's own wood meets its edge, the wood carries on outwards, thinning
- * out into the pasture (`outerWood` in outerGround.ts gives each vertex its share, `vEdgeWood` here).
+ * out into the pasture (`outerWood` in outerGround.ts gives each vertex its share, `vEdgeWood` here), and the rivers
+ * and lakes the edge cuts carry on as painted water (`edgeWaters`, passed in).
  *
  * Colours are linear, the ground texture's own lightness showing through them.
  */
@@ -103,19 +105,70 @@ const FARMLAND_GLSL = `
       }
 `;
 
+/**
+ * Streams and lakes the board's edge cuts, carried on past it and painted over everything else, after the cloud shadows (the
+ * board's own water takes none, so neither does this): the ground out there is far too coarse to hold a stream three cells wide.
+ * uStreamA: where the water leaves the board (xy) and which way it goes on (zw); uStreamB: half its width there, how far it runs,
+ * 1 for a lake (it ends in a rounded end, a stream does not) and a number of its own. The ground beside it is a little darker, wet.
+ */
+const STREAMS_GLSL = `
+      for (int si = 0; si < STREAMS; si++) {
+        vec4 sa = uStreamA[si], sb = uStreamB[si];
+        vec2 sp = fw - sa.xy;
+        float al = dot(sp, sa.zw), lat = dot(sp, vec2(-sa.w, sa.z));
+        // Only a strip is looked at, the rest of the ground is left at once (and changed in nothing by it). Its reach across: the
+        // widest the water gets (1.31 of its half width at the edge, the wavering included), the wander (at most 5.6 cells), the
+        // bank beside it (0.6) and the soft edge (0.7 of a pixel); the 6.6 and the pixel's width cover the last three.
+        if (al > 0.0 && al < sb.y && abs(lat) < sb.x * 1.31 + 6.6 + fPx) {
+          // Its course wanders, not at all at first (it meets the board's own water where that ends), more with distance.
+          float wob = smoothstep(8.0, 80.0, al) * (sin(al * 0.043 + sb.w) * 4.0 + sin(al * 0.117 + sb.w * 2.3) * 1.6);
+          float across = lat - wob, off = abs(across);
+          float end = sb.z > 0.5 ? sqrt(max(1.0 - (al / sb.y) * (al / sb.y), 0.0)) : 1.0 - smoothstep(sb.y - 60.0, sb.y, al);
+          // Near enough to see, the banks are not ruled lines: the width wavers by a tenth or so (and not at all at the board's edge).
+          float seen = 1.0 - smoothstep(0.2, 0.6, fPx);
+          float jag = (cNoise(vec2(al * 0.35, sb.w * 5.0)) - 0.5) * 0.25 * smoothstep(0.0, 6.0, al) * seen;
+          float hw = sb.x * (1.0 + 0.18 * smoothstep(8.0, 40.0, al) * sin(al * 0.071 + sb.w * 3.1) + jag) * end;
+          // The edge is soft by about a pixel (and covers as much as it should however far the view is).
+          float soft = max(0.2, fPx * 0.7), here = smoothstep(0.0, 0.6, hw);
+          float wat = (1.0 - smoothstep(hw - soft, hw + soft, off)) * here;
+          float bank = (1.0 - smoothstep(hw, hw + 0.6 + soft, off)) * here;
+          // The board's own water is one dark teal right across, a shade lighter and greener only in the last half cell at its banks;
+          // streaked along its flow when close enough to see (and not at its start, where it must match the board's own water:
+          // the streak there is one lattice cell, 4.5 cells, wide, and a darker one is a patch beside the water it joins).
+          vec3 wcol = mix(vec3(0.0567, 0.1297, 0.1177), vec3(0.0741, 0.1450, 0.1123), smoothstep(hw - 0.45, hw, off));
+          float flow = cNoise(vec2(al * 0.22, across * 0.9) + sb.w * 3.0);
+          wcol *= 1.0 + (flow - 0.5) * 0.3 * seen * smoothstep(3.0, 14.0, al);
+          diffuseColor.rgb = mix(diffuseColor.rgb * (1.0 - 0.16 * bank), wcol, wat);
+        }
+      }
+`;
+
 /** Where the farmland goes in the landscape material's fragment shader: before the cloud shadows fall on it. */
 const BEFORE = '// Drifting cloud shadows';
+/** The last of the cloud shadows: the waters are painted straight after it. */
+const AFTER_CLOUDS = 'diffuseColor.rgb *= 1.0 - smoothstep(0.52, 0.74, cloud) * 0.26;';
 
-/** Add the farmland beyond a `board.w` x `board.h` board to a landscape material (see landscapeMaterial). */
-export function withFarmland<T extends THREE.Material>(material: T, board: { w: number; h: number }): T {
+/**
+ * Add the farmland beyond a `board.w` x `board.h` board to a landscape material (see landscapeMaterial), with the streams
+ * and lakes its edge cuts (`edgeWaters`, outerGround.ts) carried on past it.
+ */
+export function withFarmland<T extends THREE.Material>(material: T, board: { w: number; h: number }, waters: ReadonlyArray<EdgeWater> = []): T {
   const compile = material.onBeforeCompile, key = material.customProgramCacheKey;
+  const kept = waters.slice(0, EDGE_WATER_MAX), size = Math.max(kept.length, 1);
   material.onBeforeCompile = (shader, renderer) => {
     compile.call(material, shader, renderer);
     shader.uniforms.uBoard = { value: new THREE.Vector2(board.w, board.h) };
+    // Per water: where it leaves the board and which way it goes, then half its width, how far it runs, lake or stream, a seed of its own.
+    shader.uniforms.uStreamA = { value: Array.from({ length: size }, (_, i) => kept[i] ? new THREE.Vector4(kept[i].x, kept[i].z, kept[i].dx, kept[i].dz) : new THREE.Vector4()) };
+    shader.uniforms.uStreamB = { value: Array.from({ length: size }, (_, i) => kept[i] ? new THREE.Vector4(kept[i].half, kept[i].length, kept[i].lake ? 1 : 0, (kept[i].x * 0.37 + kept[i].z * 0.91) % 6.2832) : new THREE.Vector4()) };
     // The geometry's `edgeWood` (outerGround.ts) reaches the fragment shader as a varying; a geometry without it reads 0.
     shader.vertexShader = 'attribute float edgeWood;\nvarying float vEdgeWood;\n' + shader.vertexShader.replace('void main() {', 'void main() {\n  vEdgeWood = edgeWood;');
-    shader.fragmentShader = 'uniform vec2 uBoard;\nvarying float vEdgeWood;\n' + shader.fragmentShader.replace(BEFORE, FARMLAND_GLSL + '      ' + BEFORE);
+    // (The waters go after the cloud shadows; where those are not to be found they go before them, with the rest.)
+    const afterClouds = shader.fragmentShader.includes(AFTER_CLOUDS);
+    shader.fragmentShader = `uniform vec2 uBoard;\nvarying float vEdgeWood;\n#define STREAMS ${kept.length}\nuniform vec4 uStreamA[${size}];\nuniform vec4 uStreamB[${size}];\n`
+      + shader.fragmentShader.replace(BEFORE, FARMLAND_GLSL + (afterClouds ? '' : STREAMS_GLSL) + '      ' + BEFORE)
+        .replace(AFTER_CLOUDS, AFTER_CLOUDS + STREAMS_GLSL);
   };
-  material.customProgramCacheKey = () => `${key.call(material)}-farmland-v2`;
+  material.customProgramCacheKey = () => `${key.call(material)}-farmland-v3-w${kept.length}`;
   return material;
 }

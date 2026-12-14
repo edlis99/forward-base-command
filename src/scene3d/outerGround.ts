@@ -102,13 +102,38 @@ export function plainHeight(gx: number, gz: number) {
 
 /**
  * The ground's height beyond the board: at the board's edge exactly its own (the board's height function carries
- * on outside, from the edge cells), easing into the plain over OUTER_FALLOFF cells.
+ * on outside, from the edge cells), easing into the plain over OUTER_FALLOFF cells. The bed of a water the edge
+ * cuts (`waters`, from `edgeWaters`) is filled in beyond it (see `filledBed`).
  */
-export function outerHeight(terrain: TerrainCell[][], gx: number, gz: number) {
+export function outerHeight(terrain: TerrainCell[][], gx: number, gz: number, waters: ReadonlyArray<EdgeWater> = []) {
   const d = outerDistance(gx, gz), plain = plainHeight(gx, gz);
   if (d >= OUTER_FALLOFF) return plain;
   const t = 1 - d / OUTER_FALLOFF, k = t * t * (3 - 2 * t);
-  return groundHeightAt(terrain, gx, gz) * k + plain * (1 - k);
+  let ground = groundHeightAt(terrain, gx, gz);
+  for (const w of waters) ground = filledBed(terrain, w, gx, gz, ground);
+  return ground * k + plain * (1 - k);
+}
+
+/** The margin (cells) beside a water's own width, over which the bed it dug is filled in bank to bank. */
+const FILL_MARGIN = 2.5;
+
+/**
+ * The board's height function carries the ground on from the edge cells, and with it the bed of a lake or a river
+ * that meets the edge: a long trench running on straight out, which no water fills (what is painted over it is
+ * farmland.ts's). So the bed is filled in beyond the edge, across what the water dug, from bank to bank at the
+ * banks' own heights: a lake's by the end of its rounded end, a stream's from 3 to 14 cells out. At the edge itself,
+ * and further than FILL_MARGIN from the water's width, the ground is as it was.
+ */
+function filledBed(terrain: TerrainCell[][], w: EdgeWater, gx: number, gz: number, ground: number): number {
+  const rx = gx - w.x, rz = gz - w.z, along = rx * w.dx + rz * w.dz;
+  if (along <= 0) return ground;
+  const s = -rx * w.dz + rz * w.dx, reach = w.half + FILL_MARGIN;
+  const fill = (w.lake ? smooth(along, 0, w.length) : smooth(along, 3, 14)) * (1 - smooth(Math.abs(s), w.half + .5, reach));
+  if (fill <= 0) return ground;
+  // The banks' heights at this distance from the edge, one each side, and the straight slope between them.
+  const at = (m: number) => groundHeightAt(terrain, gx - w.dz * m, gz + w.dx * m);
+  const left = at(-reach - s), right = at(reach - s);
+  return ground + (left + (right - left) * (s + reach) / (2 * reach) - ground) * fill;
 }
 
 // ---------- Soil and colour ----------
@@ -190,6 +215,59 @@ export function outerWood(terrain: TerrainCell[][], gx: number, gz: number): num
   return sum / weight * fade;
 }
 
+/** A stream or a lake that meets the board's edge, for the farmland shader to carry on past it (painted: farmland.ts). */
+export interface EdgeWater {
+  /** Where the water leaves the board (cells) and the unit direction it goes on in, away from the board. */
+  x: number;
+  z: number;
+  dx: number;
+  dz: number;
+  /** Half its width at the edge (cells). */
+  half: number;
+  /** A lake ends in a rounded end `length` cells out; a stream runs on, `length` cells, to the end of the countryside. */
+  lake: boolean;
+  length: number;
+}
+
+/** Water this many cells wide where it meets the edge is a lake the edge cuts through, not a stream. */
+const LAKE_WIDTH = 6;
+/** A lake's rounded end reaches this many half widths past the edge. */
+const LAKE_REACH = 1.3;
+/** Most waters carried on. */
+export const EDGE_WATER_MAX = 8;
+
+/**
+ * The streams and lakes that meet the board's edge, widest first, each as where it leaves the board and which way it
+ * goes on (straight out, from the middle of the run of water cells on the edge). A river that crosses the board's
+ * edge goes on past it, and a lake the edge cuts ends beyond it in a rounded end, so neither stops in a straight cut.
+ * Water at a corner is left alone: it could go on either way.
+ */
+export function edgeWaters(terrain: TerrainCell[][]): EdgeWater[] {
+  const wet = (cx: number, cz: number) => { const c = terrain[cz]?.[cx]; return !!c && (c.type === 'water' || !!c.bridge); };
+  const edges: Array<{ n: number; cell: (i: number) => [number, number]; at: (i: number) => [number, number]; out: [number, number] }> = [
+    { n: W, cell: i => [i, 0], at: i => [i, 0], out: [0, -1] },
+    { n: W, cell: i => [i, H - 1], at: i => [i, H], out: [0, 1] },
+    { n: H, cell: i => [0, i], at: i => [0, i], out: [-1, 0] },
+    { n: H, cell: i => [W - 1, i], at: i => [W, i], out: [1, 0] },
+  ];
+  const found: EdgeWater[] = [];
+  for (const e of edges) {
+    let start = -1;
+    for (let i = 0; i <= e.n; i++) {
+      const water = i < e.n && wet(...e.cell(i));
+      if (water && start < 0) start = i;
+      if (water || start < 0) continue;
+      const width = i - start;
+      if (start > 0 && i < e.n) {
+        const [x, z] = e.at(start + width / 2), lake = width >= LAKE_WIDTH;
+        found.push({ x, z, dx: e.out[0], dz: e.out[1], half: width / 2, lake, length: lake ? width / 2 * LAKE_REACH : OUTER_BANDS[OUTER_BANDS.length - 1].to });
+      }
+      start = -1;
+    }
+  }
+  return found.sort((a, b) => b.half - a.half).slice(0, EDGE_WATER_MAX);
+}
+
 /**
  * The height of a mesh's own surface at a point of the ground plane, or NaN where it has none. Its triangles are
  * flat, which the height function they sample is not quite (a few decimetres in the coarse bands far out), so
@@ -233,9 +311,10 @@ export function buildOuterGround(terrain: TerrainCell[][]): THREE.BufferGeometry
   const positions = new Float32Array(n * 3), colors = new Float32Array(n * 3), uvs = new Float32Array(n * 2);
   const splatA = new Float32Array(n * 3), splatB = new Float32Array(n * 3), edgeWood = new Float32Array(n);
   const land: OuterLand = { rgb: [0, 0, 0], a: [0, 0, 0] };
+  const waters = edgeWaters(terrain);
   for (let i = 0; i < n; i++) {
     const gx = layout.x[i], gz = layout.z[i];
-    positions[i * 3] = gx; positions[i * 3 + 1] = outerHeight(terrain, gx, gz); positions[i * 3 + 2] = gz;
+    positions[i * 3] = gx; positions[i * 3 + 1] = outerHeight(terrain, gx, gz, waters); positions[i * 3 + 2] = gz;
     uvs[i * 2] = gx; uvs[i * 2 + 1] = gz;
     outerLand(terrain, gx, gz, land);
     colors.set(land.rgb, i * 3);
