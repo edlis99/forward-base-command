@@ -90,6 +90,8 @@ export interface Unit {
   bay?: Position;
   /** Consecutive re-paths that made no progress. */
   noProgressRepaths?: number;
+  /** Time spent in the current pivot, to bound the grace period for progress checks. */
+  pivotTime?: number;
   /** Group-move speed cap so a formation advances at its slowest member's pace. */
   groupSpeedCap: number | null;
   /** Shared command id used to pace units in the same moving formation. */

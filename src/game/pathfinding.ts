@@ -1,45 +1,53 @@
 import { TerrainCell, Position, UnitType } from './types';
 import { CELL_SIZE, MAP_COLS, MAP_ROWS } from './constants';
-import { isPassable, isFootprintPassable, isWorldFootprintPassable, crossesRailing, deckGate, deckUnder, railings, spanAxis, spanCoords, walkableAt, type BridgeSpan } from './terrain';
+import { isPassable, isWorldFootprintPassable, crossesRailing, deckGate, deckUnder, deckLane, railings, spanAxis, spanCoords, walkableAt, type BridgeSpan } from './terrain';
 
-interface Node { gx: number; gy: number; g: number; f: number; parent: Node | null; }
-
+/** Searches run synchronously. Reuse heap entries and parent indices across
+ * paths instead of allocating a linked object for every visited cell. */
 class MinHeap {
-  private items: Node[] = [];
-  get length() { return this.items.length; }
-  push(node: Node) {
-    this.items.push(node);
-    let i = this.items.length - 1;
+  private cells: number[] = [];
+  private scores: number[] = [];
+  private costs: number[] = [];
+  length = 0;
+  poppedCost = 0;
+
+  private copy(to: number, from: number) {
+    this.cells[to] = this.cells[from];
+    this.scores[to] = this.scores[from];
+    this.costs[to] = this.costs[from];
+  }
+
+  push(cell: number, cost: number, score: number) {
+    let i = this.length++;
     while (i > 0) {
-      const parent = Math.floor((i - 1) / 2);
-      if (this.items[parent].f <= node.f) break;
-      this.items[i] = this.items[parent];
+      const parent = (i - 1) >> 1;
+      if (this.scores[parent] <= score) break;
+      this.copy(i, parent);
       i = parent;
     }
-    this.items[i] = node;
+    this.cells[i] = cell;
+    this.scores[i] = score;
+    this.costs[i] = cost;
   }
-  pop(): Node | undefined {
-    const root = this.items[0];
-    const last = this.items.pop();
-    if (!root || !last || this.items.length === 0) return root;
+
+  pop() {
+    const root = this.cells[0], last = --this.length;
+    this.poppedCost = this.costs[0];
     let i = 0;
-    while (true) {
-      const left = i * 2 + 1;
-      if (left >= this.items.length) break;
-      const right = left + 1;
-      const child = right < this.items.length && this.items[right].f < this.items[left].f ? right : left;
-      if (this.items[child].f >= last.f) break;
-      this.items[i] = this.items[child];
+    while (2 * i + 1 < last) {
+      const left = 2 * i + 1, right = left + 1;
+      const child = right < last && this.scores[right] < this.scores[left] ? right : left;
+      if (this.scores[child] >= this.scores[last]) break;
+      this.copy(i, child);
       i = child;
     }
-    this.items[i] = last;
+    this.copy(i, last);
     return root;
   }
 }
 
 function cellPassable(terrain: TerrainCell[][], gx: number, gy: number, vehicle: boolean, heli: boolean): boolean {
   if (gx < 0 || gx >= MAP_COLS || gy < 0 || gy >= MAP_ROWS) return false;
-  if (vehicle) return isFootprintPassable(terrain, gx, gy, true, false);
   return isPassable(terrain[gy][gx], vehicle, heli);
 }
 
@@ -59,6 +67,49 @@ const NEIGH = [
   [1, 1, Math.SQRT2], [1, -1, Math.SQRT2], [-1, 1, Math.SQRT2], [-1, -1, Math.SQRT2],
 ];
 
+const sideMasks = [0, 0, 0, 0, 5, 9, 6, 10]; // East/west, south/north bits beside each diagonal.
+const count = MAP_COLS * MAP_ROWS;
+const heap = new MinHeap();
+const parentCell = new Int32Array(count);
+const estimates = new Float64Array(count);
+function estimate(dx: number, dy: number) {
+  const key = Math.abs(dy) * MAP_COLS + Math.abs(dx);
+  return estimates[key] || (estimates[key] = Math.hypot(dx, dy) * .4);
+}
+
+/** Directions available for a particular footprint, including diagonal and bridge rules. */
+function exits(terrain: TerrainCell[][], x: number, y: number, vehicle: boolean, bridgeRules: boolean) {
+  let available = 0, allowed = 0;
+  const here = terrain[y][x];
+  for (let i = 0; i < NEIGH.length; i++) {
+    const nx = x + NEIGH[i][0], ny = y + NEIGH[i][1];
+    if (!cellPassable(terrain, nx, ny, vehicle, false)) continue;
+    available |= 1 << i;
+    const sides = sideMasks[i];
+    // At a skewed crossing both side cells can be water while the deck carries the diagonal.
+    if ((available & sides) !== sides && ((available & sides) !== 0 || !deckLink(terrain, x, y, nx, ny))) continue;
+    if (bridgeRules) {
+      const cell = terrain[ny][nx];
+      if (here.bridge !== cell.bridge) {
+        if ((cell.bridge && !deckGate(terrain, x, y, nx, ny)) || (here.bridge && !deckGate(terrain, nx, ny, x, y))) continue;
+      } else if (!cell.bridge && crossesRailing(terrain, (x + .5) * CELL_SIZE, (y + .5) * CELL_SIZE,
+          (nx + .5) * CELL_SIZE, (ny + .5) * CELL_SIZE)) continue;
+    }
+    allowed |= 1 << i;
+  }
+  return allowed;
+}
+
+/** One synchronous order can share terrain checks between many A* searches.
+ * Each new order gets a fresh stamp so changes such as a dug trench take effect immediately. */
+const walking = new Uint32Array(count), driving = new Uint32Array(count);
+let batchId = 0;
+export function beginRouteBatch(terrain: TerrainCell[][]) {
+  if (++batchId > 0xffffff) { walking.fill(0); driving.fill(0); batchId = 1; }
+  return { terrain, stamp: batchId << 8 };
+}
+export type RouteBatch = ReturnType<typeof beginRouteBatch>;
+
 // Reuse indexed search storage across orders. A generation stamp avoids
 // clearing 140,800 entries or allocating a Map for every selected unit.
 const searchCost = new Float64Array(MAP_COLS * MAP_ROWS);
@@ -73,6 +124,7 @@ export function findPath(
   type: UnitType,
   /** Rule M14 for a unit setting off: onto and off bridge decks only at their ends, never through a railing. */
   bridgeRules = false,
+  batch?: RouteBatch,
 ): Position[] {
   const heli = type === 'helicopter';
   if (heli) return [{ x: goal.x, y: goal.y }];
@@ -108,68 +160,49 @@ export function findPath(
   const destination = snapped ? { x: (gx + 0.5) * CELL_SIZE, y: (gy + 0.5) * CELL_SIZE } : goal;
   if (sx === gx && sy === gy) return [{ ...destination }];
 
-  const open = new MinHeap();
+  if (sx < 0 || sy < 0 || sx >= MAP_COLS || sy >= MAP_ROWS) return [];
+  heap.length = 0;
   searchGeneration = (searchGeneration + 1) >>> 0;
   if (!searchGeneration) { searchStamp.fill(0); searchGeneration = 1; }
   const generation = searchGeneration;
-  const key = (x: number, y: number) => y * MAP_COLS + x;
+  const from = sy * MAP_COLS + sx, end = gy * MAP_COLS + gx;
+  const cache = vehicle ? driving : walking;
+  const stamp = bridgeRules && batch?.terrain === terrain ? batch.stamp : 0;
+  heap.push(from, 0, estimate(gx - sx, gy - sy));
+  searchStamp[from] = generation; searchCost[from] = 0;
 
-  // Admissible lower bound: roads cost less than one unit per cell.
-  const startNode: Node = { gx: sx, gy: sy, g: 0, f: Math.hypot(gx - sx, gy - sy) * 0.4, parent: null };
-  open.push(startNode);
-  searchStamp[key(sx, sy)] = generation; searchCost[key(sx, sy)] = 0;
-
-  let goalNode: Node | null = null;
-  let iterations = 0;
-  const MAX_ITER = MAP_COLS * MAP_ROWS;
-
-  while (open.length > 0 && iterations < MAX_ITER) {
-    const cur = open.pop();
-    if (!cur) break;
-    // Ignore stale heap entries superseded by a cheaper route.
-    if (searchCost[key(cur.gx, cur.gy)] < cur.g) continue;
+  let reached = false, iterations = 0;
+  while (heap.length && iterations < count) {
+    const cur = heap.pop();
+    if (searchCost[cur] < heap.poppedCost) continue;
     iterations++;
-    if (cur.gx === gx && cur.gy === gy) { goalNode = cur; break; }
-
-    for (const [dx, dy, base] of NEIGH) {
-      const nx = cur.gx + dx, ny = cur.gy + dy;
-      if (!cellPassable(terrain, nx, ny, vehicle, heli)) continue;
-      // diag corner cutting, except along a bridge deck: a skewed deck's cells
-      // sometimes meet the road only at a corner, with the river on both sides
-      // (the only way across; where one corner is land the route goes round it as before).
-      if (dx !== 0 && dy !== 0) {
-        const sideA = cellPassable(terrain, cur.gx + dx, cur.gy, vehicle, heli), sideB = cellPassable(terrain, cur.gx, cur.gy + dy, vehicle, heli);
-        if ((!sideA || !sideB) && !(!sideA && !sideB && deckLink(terrain, cur.gx, cur.gy, nx, ny))) continue;
-      }
-      const cell = terrain[ny][nx], here = terrain[cur.gy][cur.gx];
-      // Onto or off a bridge deck only at its ends, never through its railings
-      // (rule M14). A deck cell stands for the deck, which is narrower than the
-      // cell, so a step onto it is judged by where it comes from (a gate);
-      // on the bank no step may cut past the end of a railing either.
-      if (bridgeRules) {
-        if (here.bridge !== cell.bridge) {
-          if ((cell.bridge && !deckGate(terrain, cur.gx, cur.gy, nx, ny)) || (here.bridge && !deckGate(terrain, nx, ny, cur.gx, cur.gy))) continue;
-        } else if (!cell.bridge && crossesRailing(terrain, (cur.gx + .5) * CELL_SIZE, (cur.gy + .5) * CELL_SIZE, (nx + .5) * CELL_SIZE, (ny + .5) * CELL_SIZE)) continue;
-      }
-      const ng = cur.g + base * moveCost(cell);
-      const k = key(nx, ny);
+    if (cur === end) { reached = true; break; }
+    const x = cur % MAP_COLS, y = (cur / MAP_COLS) | 0;
+    let mask: number;
+    if (stamp && (cache[cur] & ~255) === stamp) mask = cache[cur] & 255;
+    else {
+      mask = exits(terrain, x, y, vehicle, bridgeRules);
+      if (stamp) cache[cur] = stamp | mask;
+    }
+    for (let i = 0; i < NEIGH.length; i++) {
+      if (!(mask & (1 << i))) continue;
+      const nx = x + NEIGH[i][0], ny = y + NEIGH[i][1], k = ny * MAP_COLS + nx;
+      const ng = heap.poppedCost + NEIGH[i][2] * moveCost(terrain[ny][nx]);
       if (searchStamp[k] === generation && searchCost[k] <= ng) continue;
       searchStamp[k] = generation; searchCost[k] = ng;
-      const h = Math.hypot(gx - nx, gy - ny) * 0.4;
-      open.push({ gx: nx, gy: ny, g: ng, f: ng + h, parent: cur });
+      parentCell[k] = cur;
+      heap.push(k, ng, ng + estimate(gx - nx, gy - ny));
     }
   }
+  if (!reached) return [];
+  const worldPath: Position[] = [];
+  for (let i = end; i !== from; i = parentCell[i]) {
+    worldPath.push({x: (i % MAP_COLS + .5) * CELL_SIZE, y: (Math.floor(i / MAP_COLS) + .5) * CELL_SIZE});
+  }
+  // Include the start cell centre in the cost and lookahead used by smoothPath.
+  worldPath.push({x: (sx + .5) * CELL_SIZE, y: (sy + .5) * CELL_SIZE});
+  worldPath.reverse();
 
-  if (!goalNode) return [];
-
-  // Reconstruct
-  const cells: { gx: number; gy: number }[] = [];
-  let n: Node | null = goalNode;
-  while (n) { cells.push({ gx: n.gx, gy: n.gy }); n = n.parent; }
-  cells.reverse();
-
-  // To world coords
-  const worldPath = cells.map(c => ({ x: c.gx * CELL_SIZE + CELL_SIZE / 2, y: c.gy * CELL_SIZE + CELL_SIZE / 2 }));
   // Use exact goal at end
   if (worldPath.length > 0) worldPath[worldPath.length - 1] = { ...destination };
 
@@ -289,6 +322,23 @@ function segmentCost(terrain: TerrainCell[][], a: Position, b: Position, vehicle
     px = gx; py = gy;
   }
   return cost;
+}
+
+/** May a unit take the next bend a little early? Never cut a corner through
+ * blocked terrain or skip the gate or exit of a bridge. */
+export function canRoundBend(terrain: TerrainCell[][], from: Position, bend: Position, to: Position, vehicle: boolean) {
+  const length = Math.hypot(to.x - from.x, to.y - from.y);
+  if (length > CELL_SIZE * 10) return false;
+  const bridge = deckUnder(terrain, bend.x, bend.y, 1.6, 2);
+  if (bridge) {
+    // Points alongside the bank may lead directly to the entry gate, but never skip a gate.
+    const side = spanCoords(bridge, bend.x, bend.y);
+    const next = spanCoords(bridge, to.x, to.y);
+    if (Math.abs(side.across) < deckLane(bridge) + .1 || (next.along > 0 && next.along < next.L)
+        || length > CELL_SIZE * 2 || deckUnder(terrain, from.x, from.y)) return false;
+  }
+  if (crossesRailing(terrain, from.x, from.y, to.x, to.y)) return false;
+  return Number.isFinite(segmentCost(terrain, from, to, vehicle, false, true));
 }
 
 function smoothPath(terrain: TerrainCell[][], start: Position, path: Position[], vehicle: boolean, heli: boolean, bridgeRules = false): Position[] {

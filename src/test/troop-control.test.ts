@@ -1,3 +1,4 @@
+import { beginRouteBatch, findPath } from '../game/pathfinding';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { createInitialState, handleRightClickWorld } from '../game/engine';
 import { createUnit, distance, moveUnit, setDestination } from '../game/units';
@@ -196,4 +197,68 @@ it('leaves a cover approach cleanly when the next queued move starts', () => {
   expect(state.units[0].order).toBe('idle');
   expect(state.units[0].coverTarget).toBeUndefined();
   expect(coverState(state.units[0])).toBe('none');
+});
+
+describe('steering and arrival', () => {
+  it('completes precise short moves and stops without leftover velocity', () => {
+    for (const type of ['infantry', 'apc', 'tank'] as const) {
+      const state = fixture([type]);
+      const u = state.units[0];
+      const start = {...u.pos}, dest = {x: start.x + 10, y: start.y};
+      setDestination(u, state, dest);
+      tick(state, 60);
+      expect(u.targetPos).toBeNull();
+      expect(distance(u.pos, dest)).toBeLessThan(4);
+      expect(u.vel).toEqual({ x: 0, y: 0 });
+    }
+  });
+
+  it('does not replan a clear route while pivoting or carry sideways momentum out of the turn', () => {
+    const state = fixture(['tank']);
+    const u = state.units[0];
+    setDestination(u, state, {x: u.pos.x - 450, y: u.pos.y});
+    const original = u.targetPos;
+    let worstSlip = 0;
+    for (let i = 0; i < 80; i++) {
+      tick(state);
+      expect(u.targetPos).toBe(original);
+      expect(u.noProgressRepaths).toBe(0);
+      worstSlip = Math.max(worstSlip, Math.abs(u.vel.x * Math.sin(u.facing) - u.vel.y * Math.cos(u.facing)));
+    }
+    expect(u.pos.x).toBeLessThan(990);
+    expect(worstSlip).toBeLessThan(.001);
+  });
+
+  it('rounds a clear waypoint without driving through the inside of a blocked corner', () => {
+    for (const blocked of [true, false]) {
+      const state = fixture(['infantry']);
+      const u = state.units[0];
+      u.pos = {x: 983, y: 984};
+      u.targetPos = {x: 994, y: 984};
+      u.finalDest = {x: 996, y: 1050};
+      u.path = [u.finalDest];
+      if (blocked) setTerrain(state.terrain, 30, 31, 'water');
+      tick(state);
+      expect(u.path).toHaveLength(blocked ? 1 : 0);
+    }
+  });
+});
+
+describe('squad path searches', () => {
+  it('shares only equivalent terrain checks, and sees changed ground on the next order', () => {
+    const state = fixture();
+    const start = {x: 30.5 * CELL_SIZE, y: 30.5 * CELL_SIZE};
+    const end = {x: 46.5 * CELL_SIZE, y: start.y};
+    const cell = state.terrain[30][38];
+    cell.vehicleImpassable = true;
+    const batch = beginRouteBatch(state.terrain);
+    const infantry = findPath(state.terrain, start, end, 'infantry', true, batch);
+    const vehicle = findPath(state.terrain, start, end, 'tank', true, batch);
+    expect(vehicle).toEqual(findPath(state.terrain, start, end, 'tank', true));
+    expect(infantry).toEqual(findPath(state.terrain, start, end, 'infantry', true));
+    expect(vehicle).not.toEqual(infantry);
+    expect(findPath(state.terrain, start, end, 'apc', true, batch)).toEqual(vehicle);
+    cell.vehicleImpassable = false;
+    expect(findPath(state.terrain, start, end, 'tank', true, beginRouteBatch(state.terrain))).toEqual(infantry);
+  });
 });

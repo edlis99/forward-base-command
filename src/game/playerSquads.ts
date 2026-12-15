@@ -1,3 +1,4 @@
+import { beginRouteBatch } from './pathfinding';
 import { GameState, Position, Unit, PlayerSquad, FormationType } from './types';
 import { findNearestPassableWorld, isFootprintPassable, isWorldFootprintPassable } from './terrain';
 import { marchSpeed, routeRemaining } from './movement';
@@ -350,6 +351,7 @@ export function issueSquadMove(
     }
     return idle.length ? issueSquadMove(state, idle, dest, { ...opts, queue: false }) : [];
   }
+  const batch = selected.length > 1 ? beginRouteBatch(state.terrain) : undefined;
   const squads: PlayerSquad[] = [];
   const commandId = state.nextMoveGroupId++;
 
@@ -384,15 +386,15 @@ export function issueSquadMove(
       u.squadId = id;
       u.groupSpeedCap = state.coordinatedMovement ? travelSpeed : null;
       u.moveGroupId = id;
-      setDestination(u, state, block.slots[u.id]);
+      setDestination(u, state, block.slots[u.id], false, batch);
       if (!u.targetPos && u.type !== 'helicopter') {
         // Slot on ground this unit cannot reach (a vehicle slot in a wood or a
         // hedge): use the nearest reachable spot rather than standing still.
         const veh = u.type === 'tank' || u.type === 'apc';
         const near = findNearestPassableWorld(state.terrain, block.slots[u.id].x, block.slots[u.id].y, veh, false, 8);
         block.slots[u.id] = near;
-        setDestination(u, state, near);
-        if (!u.targetPos) setDestination(u, state, findNearestPassableWorld(state.terrain, block.dest.x, block.dest.y, veh, false, 8));
+        setDestination(u, state, near, false, batch);
+        if (!u.targetPos) setDestination(u, state, findNearestPassableWorld(state.terrain, block.dest.x, block.dest.y, veh, false, 8), false, batch);
       }
       u.arrivalFacing = block.facing;
       u.order = u.targetPos ? opts.attackMove ? 'attack_move' : 'move' : 'idle';
@@ -474,12 +476,13 @@ export function updatePlayerSquads(state: GameState, dt: number) {
     // Queued legs begin only when the coordinated ground group has finished
     // the current leg. Casualties and separately retasked units are excluded.
     if (members.every(u => !u.targetPos && !u.path.length) && members.some(u => u.waypoints.length)) {
+      const batch = beginRouteBatch(state.terrain);
       for (const u of members) {
         const next = u.waypoints.shift();
         if (!next) continue;
         const sq = squads.find(s => s.id === u.squadId)!;
         sq.slots[u.id] = next; sq.state = 'moving'; u.settled = false;
-        setDestination(u, state, next); u.arrivalFacing = next.facing ?? sq.targetFacing;
+        setDestination(u, state, next, false, batch); u.arrivalFacing = next.facing ?? sq.targetFacing;
         sq.targetFacing = u.arrivalFacing; sq.dest = { x: next.x, y: next.y };
         u.order = u.targetPos ? next.attackMove ? 'attack_move' : 'move' : 'idle';
       }
@@ -529,8 +532,8 @@ export function cohesionSpeedFactor(unit: Unit, squad: PlayerSquad): number {
   // stop a physically trailing unit just because its route is shorter.
   const physicalLead = ((unit.pos.x - squad.anchor.x) * dx + (unit.pos.y - squad.anchor.y) * dy) / length;
   const lead = Math.min(routeLead, Math.max(0, physicalLead) * 2);
-  if (lead > squad.cohesionRadius) return 0;
-  if (lead > squad.cohesionRadius * .65) return .35;
-  if (lead > squad.cohesionRadius * .3) return .7;
-  return 1;
+  // Ease off continuously as a leader approaches the outer edge of the formation.
+  // Abrupt speed bands made the front rank oscillate as the rear caught up.
+  const fraction = Math.min(1, Math.max(0, (lead / Math.max(1, squad.cohesionRadius) - .22) / .78));
+  return 1 - fraction * fraction * (3 - 2 * fraction);
 }

@@ -78,6 +78,10 @@ export function crossingOf(unit: Unit, state: GameState): Crossing | null {
     const away = c.along > c.L ? 1 : c.along < 0 ? -1 : 0;
     if (!away || (away > 0 ? c.along - c.L : -c.along) > EXIT_ZONE) continue;
     const dir = spanCoords(span, goal.x, goal.y).along >= c.along ? 1 : -1;
+    // A vehicle joining from the bank can be driving out towards its entry
+    // gate. Check the next leg before mistaking it for departing traffic.
+    const next = unit.path[0];
+    if (next && deckUnder(terrain, (goal.x + next.x) / 2, (goal.y + next.y) / 2, 0, 2) === span) continue;
     if (dir === away) return { span, dir, s: dir < 0 ? c.L - c.along : c.along, onDeck: false, leaving: true };
   }
   // The leg of the route that runs over a deck: from the gate on the road
@@ -184,7 +188,9 @@ export function waitingBay(unit: Unit, mine: Crossing, state: GameState): Positi
   const s = Math.min(-1.25, Math.max(-1.4 - queued * BAY_GAP, mine.s + .55));
   if (s > mine.s + 1.2) return null;
   const along = mine.dir > 0 ? s : L - s;
-  for (const side of [1, -1]) {
+  // Pull over on the side we already occupy instead of cutting through the oncoming lane.
+  const sideNow = spanCoords(mine.span, unit.pos.x, unit.pos.y).across * mine.dir;
+  for (const side of sideNow < -.3 ? [-1, 1] : [1, -1]) {
     const x = (ax + ux * along - fy * side * BAY_SIDE) * CELL_SIZE, y = (ay + uy * along + fx * side * BAY_SIDE) * CELL_SIZE;
     if (isWorldFootprintPassable(state.terrain, x, y, true) && !deckUnder(state.terrain, x, y, .2, 2)
       && !crossesRailing(state.terrain, unit.pos.x, unit.pos.y, x, y)) {

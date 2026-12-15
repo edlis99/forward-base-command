@@ -10,11 +10,11 @@ import {
   TARGET_THREAT, SUPPRESSION_RESIST, HEAVY_WEAPON_DAMAGE, SMALL_ARMS_VS_VEHICLE,
 } from './constants';
 import { getTerrainAt, hasLineOfSight, losInfo, isWorldFootprintPassable, findNearestPassableWorld, deckUnder, deckLane, railings, spanAxis, spanCoords, canStep, crossesRailing } from './terrain';
-import { alignBridgeCrossings, findPath } from './pathfinding';
+import { alignBridgeCrossings, canRoundBend, findPath, type RouteBatch } from './pathfinding';
 import { COMMITTED, crossingOf, deckFree, LANE_ZONE, lanesOf, laneSpeedFactor, laneSteer, outOfLane, waitingBay } from './bridgeTraffic';
 import { isVisibleTo } from './awareness';
 import { getUnitGrid, queryNeighbors } from './spatialGrid';
-import { spacingRadius, getSquad, cohesionSpeedFactor, catchUpFactor, ARRIVE_TOLERANCE } from './playerSquads';
+import { spacingRadius, getSquad, cohesionSpeedFactor, catchUpFactor } from './playerSquads';
 
 let nextId = 1;
 /** Id counter control: a match owns its counter (state.nextUnitId) so ids never depend on other matches in the process. */
@@ -122,16 +122,19 @@ export function clearUnitOrders(unit: Unit) {
 }
 
 /** Set destination using A* pathfinding. Stores `finalDest` for re-paths. */
-export function setDestination(unit: Unit, state: GameState, dest: Position, repath = false) {
+export function setDestination(unit: Unit, state: GameState, dest: Position, repath = false, batch?: RouteBatch) {
   // A recovery path must not reset formation progress and strand the leaders.
   const fractionLeft = repath ? Math.min(1, routeRemaining(unit) / Math.max(1, unit.routeLength ?? 1)) : 1;
-  if (!repath) { unit.coverTarget = undefined; unit.holdOnArrive = false; unit.reversing = false; }
+  if (!repath) {
+    unit.coverTarget = undefined; unit.holdOnArrive = false; unit.reversing = false;
+    unit.noProgressRepaths = 0; unit.stuckTimer = 0; unit.trafficWait = 0; unit.pivotTime = 0;
+  }
   const vehicle = isVehicle(unit);
   const helicopter = unit.type === 'helicopter';
   const reachableDest = findNearestPassableWorld(state.terrain, dest.x, dest.y, vehicle, helicopter, 12);
   unit.finalDest = { ...reachableDest };
   // Over a bridge, units drive the deck end to end (rule M14).
-  const route = findPath(state.terrain, unit.pos, reachableDest, unit.type, true);
+  const route = findPath(state.terrain, unit.pos, reachableDest, unit.type, true, batch);
   const path = helicopter ? route : alignBridgeCrossings(state.terrain, unit.pos, route, vehicle);
   if (path.length === 0) {
     unit.targetPos = null;
@@ -150,8 +153,8 @@ export function setDestination(unit: Unit, state: GameState, dest: Position, rep
 }
 
 /** Local avoidance via spatial grid: keeps per-type personal spacing. */
-function separation(unit: Unit, state: GameState): { x: number; y: number } {
-  let sx = 0, sy = 0;
+function separation(unit: Unit, state: GameState) {
+  let sx = 0, sy = 0, pace = 1;
   const radius = Math.max(32, spacingRadius(unit) * 2);
   const grid = getUnitGrid(state);
   const to = unit.targetPos ?? unit.pos;
@@ -170,7 +173,15 @@ function separation(unit: Unit, state: GameState): { x: number; y: number } {
     const lateral = dx * forwardY - dy * forwardX;
     if (along > 0 && along < min + 18 && Math.abs(lateral) < min && d < min + 18) {
       const side = lateral > 2 ? -1 : 1;
-      const strength = 1.6 * (1 - Math.abs(lateral) / min);
+      // Ease into avoidance on approach instead of switching on a full sidestep at the radius.
+      const approach = Math.min(1, (min + 18 - d) / 14);
+      // Friends already heading our way should form a queue through gaps.
+      // Ease back instead of alternately overtaking them on either side.
+      const following = !unit.convoyAhead && o.targetPos && !o.waiting && (o.vel.x * forwardX + o.vel.y * forwardY) > 2;
+      if (following && along > min * .45 && Math.abs(lateral) < min * .84) {
+        pace = Math.min(pace, Math.max(.22, (d - min * .62) / min));
+      }
+      const strength = (following ? .52 : 1.6) * (1 - Math.abs(lateral) / min) * approach;
       sx += -forwardY * side * strength; sy += forwardX * side * strength;
     }
     if (d === 0) { const side = unit.id < o.id ? 1 : -1; sx += side; sy += side * .5; }
@@ -182,7 +193,7 @@ function separation(unit: Unit, state: GameState): { x: number; y: number } {
   }
   const len = Math.hypot(sx, sy);
   if (len > 1.5) { sx = (sx / len) * 1.5; sy = (sy / len) * 1.5; }
-  return { x: sx, y: sy };
+  return { x: sx, y: sy, pace };
 }
 
 export function moveUnit(unit: Unit, dt: number, state: GameState) {
@@ -237,7 +248,7 @@ export function moveUnit(unit: Unit, dt: number, state: GameState) {
       }
       if (!unit.targetPos) return;
     } else {
-      unit.vel.x *= 0.85; unit.vel.y *= 0.85;
+      unit.vel.x = 0; unit.vel.y = 0;
       unit.fatigue = Math.max(0, unit.fatigue - dt * 0.15);
       if (unit.arrivalFacing != null) {
         const turn = normalizeAngle(unit.arrivalFacing - unit.facing);
@@ -253,29 +264,23 @@ export function moveUnit(unit: Unit, dt: number, state: GameState) {
   const heli = unit.type === 'helicopter';
   const popRadius = unit.path.length > 0
     ? (veh ? 6 : 4)
-    : (unit.holdOnArrive ? 2 : veh ? 14 : 8);
+    : (unit.holdOnArrive ? 2 : veh ? 4 : 2.5);
 
-  const distToTarget = distance(unit.pos, unit.targetPos);
-  // Pop intermediate path waypoint
-  if (distToTarget < popRadius) {
+  let distToTarget = distance(unit.pos, unit.targetPos);
+  // A corner is guidance, not a parking place. Round clear bends before
+  // steering hard towards a point that a friendly may already occupy.
+  const rounding = unit.path.length > 0 && distToTarget < (veh ? 22 : 13)
+    && canRoundBend(state.terrain, unit.pos, unit.targetPos, unit.path[0], veh);
+  if (distToTarget < popRadius || rounding) {
     if (unit.path.length > 0) {
       const nextPathPoint = unit.path.shift();
       if (nextPathPoint) unit.targetPos = nextPathPoint;
-      unit.lastProgressDist = distance(unit.pos, unit.targetPos);
+      distToTarget = unit.lastProgressDist = distance(unit.pos, unit.targetPos);
       unit.lastProgressTime = state.time;
     } else {
       // Rule M3: a vehicle that backed into place keeps its front where it was.
       if (unit.reversing) { unit.arrivalFacing = unit.facing; unit.reversing = false; }
-      unit.targetPos = null;
-      unit.finalDest = null;
-      unit.homePos = { ...unit.pos };
-      if (unit.waypoints.length === 0 && unit.order !== 'hold_position' && unit.order !== 'patrol' && unit.order !== 'attack') {
-        unit.order = unit.holdOnArrive ? 'hold_position' : 'idle';
-        unit.holdOnArrive = false;
-        unit.groupSpeedCap = null;
-        unit.moveGroupId = null;
-      }
-      unit.vel.x *= 0.4; unit.vel.y *= 0.4;
+      arriveHere(unit);
       return;
     }
   }
@@ -291,10 +296,10 @@ export function moveUnit(unit: Unit, dt: number, state: GameState) {
   // waiting there as on any road, but never backs up onto the deck.
   const lane = !!crossing && !crossing.leaving && crossing.s > -LANE_ZONE;
   let steerTo: Position = unit.targetPos, laneFactor = 1;
-  const waitingFor = !!crossing && lane && !crossing.onDeck && crossing.s < COMMITTED && !deckFree(unit, crossing, state);
+  const waitingFor = !!crossing && lane && !crossing.onDeck && (crossing.s < COMMITTED || !!unit.bay) && !deckFree(unit, crossing, state);
   if (!waitingFor) unit.bay = undefined;
   if (crossing && lane) {
-    if (crossing.dir && (crossing.onDeck || lanesOf(crossing.span) === 2)) steerTo = laneSteer(unit, crossing);
+    if (crossing.dir && (crossing.onDeck || crossing.s > -1.2 || lanesOf(crossing.span) === 2)) steerTo = laneSteer(unit, crossing);
     if (waitingFor) {
       const bay = waitingBay(unit, crossing, state);
       if (bay) {
@@ -317,9 +322,9 @@ export function moveUnit(unit: Unit, dt: number, state: GameState) {
   const dirX = dx / dlen, dirY = dy / dlen;
 
   // separation as small positional nudge, weaker close to final dest (none in a bridge lane)
-  const sep = lane ? { x: 0, y: 0 } : separation(unit, state);
+  const sep = lane ? { x: 0, y: 0, pace: 1 } : separation(unit, state);
   const finalDist = unit.finalDest ? distance(unit.pos, unit.finalDest) : 999;
-  const sepWeight = finalDist < CELL_SIZE * 1.2 ? 0.12 : 0.8;
+  const sepWeight = .12 + .68 * Math.max(0, Math.min(1, (Math.min(finalDist, distToTarget) / CELL_SIZE - .55) / .95));
 
   const travelAngle = Math.atan2(dirY + sep.y * sepWeight, dirX + sep.x * sepWeight);
   // Rule M3: a vehicle whose destination is a short, straight hop behind it
@@ -341,6 +346,16 @@ export function moveUnit(unit: Unit, dt: number, state: GameState) {
     else unit.facing = desiredAngle;
   }
 
+  // A slow pivot is progress. Re-running A* before a hull can face its route wastes
+  // a frame, resets its waypoint, and can keep it pivoting forever at a corner.
+  if (veh) {
+    const pivoting = maxTurn > 0 && Math.abs(facingDelta) > Math.PI / 3 && !unit.stuckTimer;
+    unit.pivotTime = pivoting ? (unit.pivotTime ?? 0) + dt : 0;
+    if (pivoting && unit.pivotTime < Math.PI / unit.turnRate) {
+      unit.lastProgressTime = state.time;
+      unit.lastProgressDist = distToTarget;
+    }
+  }
   const alignment = Math.cos(facingDelta);
   const alignFactor = veh ? Math.max(0, alignment) ** 2 : (alignment > 0 ? 1 : 0.6);
 
@@ -359,9 +374,8 @@ export function moveUnit(unit: Unit, dt: number, state: GameState) {
   // Arrival easing: ramp down over the last stretch so units settle in slot
   // instead of overshooting and circling.
   const remaining = unit.finalDest ? distance(unit.pos, unit.finalDest) : 999;
-  const arrivalFactor = unit.path.length === 0 && remaining < ARRIVE_TOLERANCE * 3
-    ? Math.max(0.35, remaining / (ARRIVE_TOLERANCE * 3))
-    : 1;
+  const brakeDistance = Math.max(10, pacedSpeed * (veh ? .95 : .55));
+  const arrivalFactor = unit.path.length === 0 ? Math.min(1, Math.max(.19, remaining / brakeDistance)) : 1;
   // Rule M10, road march: keep the interval behind the unit ahead in the column.
   let convoyFactor = 1;
   if (unit.convoyAhead) {
@@ -381,7 +395,7 @@ export function moveUnit(unit: Unit, dt: number, state: GameState) {
       }
     }
   }
-  const speed = pacedSpeed * alignFactor * cohesionFactor * arrivalFactor * convoyFactor * laneFactor * (unit.reversing ? REVERSE_SPEED : 1);
+  const speed = pacedSpeed * sep.pace * alignFactor * cohesionFactor * arrivalFactor * convoyFactor * laneFactor * (unit.reversing ? REVERSE_SPEED : 1);
 
 
   // Infantry can sidestep and should track the route directly. Driving them by
@@ -390,14 +404,19 @@ export function moveUnit(unit: Unit, dt: number, state: GameState) {
   const steerLength = Math.hypot(steerX, steerY) || 1;
   // Rule M1: hulls only ever move along their heading (forwards, or backwards
   // when reversing); they never slide sideways.
-  const hullDir = unit.reversing ? -1 : 1;
-  const travelX = veh ? Math.cos(unit.facing) * hullDir : steerX / steerLength;
-  const travelY = veh ? Math.sin(unit.facing) * hullDir : steerY / steerLength;
-  const targetVx = travelX * speed;
-  const targetVy = travelY * speed;
-  const accel = veh ? 5 : 11;
-  unit.vel.x += (targetVx - unit.vel.x) * Math.min(1, accel * dt);
-  unit.vel.y += (targetVy - unit.vel.y) * Math.min(1, accel * dt);
+  if (veh) {
+    const fx = Math.cos(unit.facing), fy = Math.sin(unit.facing);
+    const along = unit.vel.x * fx + unit.vel.y * fy;
+    const target = unit.reversing ? -speed : speed;
+    // Keep inertia along the hull, even while the heading changes.
+    const velocity = along + (target - along) * (1 - Math.exp(-dt * 5.8));
+    unit.vel.x = fx * velocity;
+    unit.vel.y = fy * velocity;
+  } else {
+    const response = 1 - Math.exp(-dt * 13);
+    unit.vel.x += (steerX / steerLength * speed - unit.vel.x) * response;
+    unit.vel.y += (steerY / steerLength * speed - unit.vel.y) * response;
+  }
 
   const nextX = unit.pos.x + unit.vel.x * dt;
   const nextY = unit.pos.y + unit.vel.y * dt;
@@ -460,7 +479,7 @@ export function moveUnit(unit: Unit, dt: number, state: GameState) {
     // continuous step, never a teleport or permission to cross another hull.
     // In a bridge lane a vehicle only waits: there is no room to step aside.
     const step = speed * dt * (veh ? .35 : .7);
-    const offsets = lane ? [] : crossing?.leaving ? [.35, -.35] : veh ? [Math.PI, .35, -.35] : [Math.PI / 2, -Math.PI / 2, 2.1, -2.1, Math.PI];
+    const offsets = lane ? [] : crossing ? [.35, -.35, 1.15, -1.15] : veh ? [Math.PI, .35, -.35] : [Math.PI / 2, -Math.PI / 2, 2.1, -2.1, Math.PI];
     for (const offset of offsets) {
       const angle = unit.facing + offset;
       const x = unit.pos.x + Math.cos(angle) * step, y = unit.pos.y + Math.sin(angle) * step;
@@ -538,9 +557,10 @@ export function moveUnit(unit: Unit, dt: number, state: GameState) {
 
 
   // No-progress detector: if dist to target hasn't shrunk in ~0.7s, re-path to final dest.
-  if (state.time - unit.lastProgressTime > 0.7) {
+  if (unit.targetPos && state.time - unit.lastProgressTime > 0.7) {
     const newDist = distance(unit.pos, unit.targetPos);
-    if (newDist + 2 >= unit.lastProgressDist) {
+    // A very slow final approach on rough ground is still progress.
+    if (newDist + Math.min(2, Math.max(.25, speed * .22)) >= unit.lastProgressDist) {
       // Boxed in a few cells short of a crowded destination (e.g. two hulls
       // nose to nose in a square): stop there instead of re-planning forever.
       unit.noProgressRepaths = (unit.noProgressRepaths ?? 0) + 1;
