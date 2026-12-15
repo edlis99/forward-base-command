@@ -48,11 +48,11 @@ export function grassMaterial(uniforms: Record<string, THREE.IUniform>) {
     Object.assign(shader.uniforms, uniforms, { uTime: ambienceUniforms.uTime });
     shader.vertexShader = `
       uniform sampler2D uMask; uniform sampler2D uTrample; uniform vec2 uCoverUv; uniform float uPasture; uniform float uMeadow;
-      uniform float uFade; uniform float uTime; uniform vec2 uCentre; uniform float uRadius;
+      uniform float uFade; uniform float uTime; uniform float uLayers; uniform vec2 uCentre; uniform float uRadius;
       varying vec3 vGround; varying float vLevel;
       ` + shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
         // The layer this instance draws: the first an eighth of the way up the sward, the last at its full height.
-        float aShell = float(gl_InstanceID + 1) / ${SHELL_LAYERS}.0;
+        float aShell = float(gl_InstanceID + 1) / uLayers;
         vec2 cuv = position.xz * uCoverUv;
         vec2 grass = texture2D(uMask, cuv).rg;
         float flattened = texture2D(uTrample, cuv).r;
@@ -133,6 +133,7 @@ export interface GrassLayers {
 export function makeGrassLayers(terrain: TerrainCell[][], regional: boolean): GrassLayers {
   const blades = bladeTexture();
   const uniforms: Record<string, THREE.IUniform> = {
+    uLayers: { value: SHELL_LAYERS },
     uMask: { value: grassMask(terrain, regional) }, uTrample: { value: trampleMap(terrain).texture }, uCoverUv: { value: COVER_UV },
     uBlades: { value: blades }, uPasture: { value: PASTURE_HEIGHT }, uMeadow: { value: MEADOW_HEIGHT }, uFade: { value: 0 },
     uCentre: { value: new THREE.Vector2() }, uRadius: { value: shellRadius(0) },
@@ -148,11 +149,18 @@ export function disposeGrassLayers(shells: GrassLayers) {
 
 /** Keeps the layers in step with the camera: how far they reach and how tall they stand, and which sections draw them. */
 export function followCamera(shells: GrassLayers, camera: THREE.Camera, focus: { x: number; z: number } = { x: 0, z: 0 }) {
-  const h = camera.position.y, { x, z } = viewFocus(camera, focus);
+  const h = camera.position.y - (camera.userData.focusY ?? 0), { x, z } = viewFocus(camera, focus);
   const fade = shellFade(h), radius = shellRadius(h), u = shells.uniforms;
   u.uFade.value = fade; u.uRadius.value = radius; (u.uCentre.value as THREE.Vector2).set(x, z);
   // Only the sections within the patch draw their layers.
-  for (const [mesh, section] of shells.meshes) mesh.visible = fade > 0 && distanceToSection(section, x, z) < radius;
+  // Once grass is only one or two pixels tall the intermediate layers
+  // mostly resample the same pixels. Keep the full blade height at all LODs.
+  const layers = h < 8 ? SHELL_LAYERS : h < 14 ? 5 : h < 21 ? 3 : 2;
+  if (u.uLayers) u.uLayers.value = layers;
+  for (const [mesh, section] of shells.meshes) {
+    mesh.count = layers;
+    mesh.visible = fade > 0 && distanceToSection(section, x, z) < radius;
+  }
 }
 
 const NO_OFFSET = new THREE.Matrix4();

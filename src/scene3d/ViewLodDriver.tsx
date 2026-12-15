@@ -3,6 +3,6 @@ import { updateViewLod } from './viewLod';
 
 /** Keeps the far-level switch (viewLod.ts) in step with the camera. */
 export function ViewLodDriver() {
-  useFrame(({ camera, size }) => updateViewLod(camera.position.y, size.height));
+  useFrame(({ camera, size }) => updateViewLod(camera.position.y - (camera.userData.focusY ?? 0), size.height));
   return null;
 }

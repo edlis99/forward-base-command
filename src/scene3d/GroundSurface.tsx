@@ -15,7 +15,7 @@ import { useLakeWaterMaterial } from './LakeWaterMaterial';
 import { refitInstances } from './instanceBounds';
 import { foliageMaterial } from './foliageMaterial';
 import { BUSH_FAR, BUSH_NEAR } from './bushGeometry';
-import { useDistMode } from './viewLod';
+import { useCloseMode } from './viewLod';
 
 const W = MAP_COLS;
 const H = MAP_ROWS;
@@ -306,7 +306,7 @@ export function GroundDetail({ terrain, section }: { terrain: TerrainCell[][]; s
   const rocks = useMemo(() => props.filter(p => p.kind === 0), [props]);
   const scrub = useMemo(() => props.filter(p => p.kind === 1), [props]);
   // Far out, a bush is a pixel or two: its smaller ball does as well (viewLod.ts).
-  const far = useDistMode();
+  const far = !useCloseMode();
 
   React.useEffect(() => {
     const tmp = new THREE.Object3D();

@@ -1,7 +1,7 @@
 import React, { useRef, useState, useCallback, useEffect } from 'react';
 import { GameState, InputState, UnitType, MissionDef, Stance, DeploymentContext } from '../game/types';
 import {
-  createInitialState, createInputState, update,
+  createInitialState, createInputState,
   spawnReinforcement, setStanceForSelected, holdPositionForSelected, togglePause,
   digInForSelected, setFormation, toggleDebugLayer, digTrenchLineForSelected,
   setTimeScale, disembarkSelected, loadOrUnloadSelected,
@@ -36,8 +36,6 @@ const GameUI: React.FC = () => {
   const gameStateRef = useRef<GameState | null>(null);
   const inputRef = useRef<InputState>(createInputState());
   const [hudVersion, setHudVersion] = useState(0);
-  const animRef = useRef<number>(0);
-  const lastTimeRef = useRef<number>(0);
 
   const triggerHudUpdate = useCallback(() => setHudVersion(v => v + 1), []);
 
@@ -94,26 +92,10 @@ const GameUI: React.FC = () => {
   }, [loadStage, phase]);
 
   const exitMission = useCallback(() => {
-    cancelAnimationFrame(animRef.current);
     gameStateRef.current = null;
     setMission(null);
     setPhase('briefing');
   }, []);
-
-  useEffect(() => {
-    if (phase !== 'combat') return;
-    lastTimeRef.current = 0;
-    const loop = (ts: number) => {
-      if (!gameStateRef.current) return;
-      if (!lastTimeRef.current) lastTimeRef.current = ts;
-      const dt = Math.min((ts - lastTimeRef.current) / 1000, 0.05);
-      lastTimeRef.current = ts;
-      update(gameStateRef.current, inputRef.current, dt);
-      animRef.current = requestAnimationFrame(loop);
-    };
-    animRef.current = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(animRef.current);
-  }, [phase]);
 
   useEffect(() => {
     if (phase !== 'combat') return;
@@ -220,6 +202,7 @@ const GameUI: React.FC = () => {
         gameStateRef={gameStateRef as React.MutableRefObject<GameState>}
         inputRef={inputRef}
         onChange={triggerHudUpdate}
+        running={loadStage === null}
         onReady={sceneReady}
       />
       <GameHUD
@@ -242,7 +225,6 @@ const GameUI: React.FC = () => {
           gameState={gameStateRef.current}
           onReturn={exitMission}
           onRetry={() => {
-            cancelAnimationFrame(animRef.current);
             gameStateRef.current = null;
             setPhase('deployment');
           }}

@@ -1,4 +1,7 @@
-import { useEffect, useMemo } from 'react';
+import { useFrame } from '@react-three/fiber';
+import type { Group } from 'three';
+import { visibleGround } from './visibleGround';
+import { useEffect, useMemo, useRef } from 'react';
 import type { TerrainCell } from '../game/types';
 import { MAP_COLS, MAP_ROWS } from '../game/constants';
 import { landscapeMaterial } from './roadMaterial';
@@ -31,8 +34,10 @@ export function OuterGround({ terrain, regional = false }: { terrain: TerrainCel
   useEffect(() => () => material.dispose(), [material]);
   useEffect(() => () => roadMaterial?.dispose(), [roadMaterial]);
   useEffect(() => () => grain.dispose(), [grain]);
+  const root = useRef<Group>(null);
+  useFrame(() => { if (root.current) root.current.visible = visibleGround.outside; });
   return (
-    <>
+    <group ref={root}>
       <mesh geometry={geometry} receiveShadow raycast={() => null} renderOrder={GROUND_ORDER}>
         <primitive object={material} attach="material" />
       </mesh>
@@ -41,6 +46,6 @@ export function OuterGround({ terrain, regional = false }: { terrain: TerrainCel
           <primitive object={roadMaterial} attach="material" />
         </mesh>
       )}
-    </>
+    </group>
   );
 }

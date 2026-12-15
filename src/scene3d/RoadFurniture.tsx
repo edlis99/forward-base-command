@@ -1,3 +1,4 @@
+import { visibleGround, windowInstances } from './visibleGround';
 import React, { useEffect, useMemo } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
@@ -369,14 +370,20 @@ export function RoadFurniture({ gameStateRef, terrain }: { gameStateRef: React.M
 
   useEffect(() => () => {
     for (const mesh of [plateMesh, poleMesh, lights.housing, lights.lamps, lights.glows, markings]) {
+      if (mesh instanceof THREE.InstancedMesh) mesh.dispose();
       mesh.geometry.dispose();
       (Array.isArray(mesh.material) ? mesh.material : [mesh.material]).forEach(m => m.dispose());
     }
     signs.atlas.texture.dispose(); lights.glowTex.dispose();
   }, [plateMesh, poleMesh, lights, markings, signs]);
 
+  const windows = useMemo(() => [
+    windowInstances(plateMesh, plateMesh.geometry.getAttribute('aRect') as THREE.InstancedBufferAttribute),
+    windowInstances(poleMesh),
+  ], [plateMesh, poleMesh]);
   const glowTmp = useMemo(() => ({ m: new THREE.Matrix4(), p: new THREE.Vector3(), s: new THREE.Vector3(), off: new THREE.Color(0, 0, 0) }), []);
   useFrame(({ camera }) => {
+    for (const update of windows) update(visibleGround);
     if (!plan.signals.length) return;
     const t = gameStateRef.current.time;
     plan.signals.forEach((s, i) => {

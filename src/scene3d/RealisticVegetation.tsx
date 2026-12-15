@@ -64,9 +64,9 @@ function ImportedUnderstory({ layout, highQuality }: {
   }, [shrubObj, grassObj, fernGltf.scene]);
   // Forest-floor plants are mostly hidden under the canopy from the tactical
   // camera, yet were ~680k triangles per section: keep a light scattering.
-  const shrubs = layout.shrub.slice(0, highQuality ? 18 : 6);
-  const grasses = layout.grass.slice(0, highQuality ? 70 : 24);
-  const ferns = layout.fern.slice(0, highQuality ? 32 : 10);
+  const shrubs = useMemo(() => layout.shrub.slice(0, highQuality ? 12 : 5), [layout, highQuality]);
+  const grasses = useMemo(() => layout.grass.slice(0, highQuality ? 36 : 16), [layout, highQuality]);
+  const ferns = useMemo(() => layout.fern.slice(0, highQuality ? 15 : 6), [layout, highQuality]);
   const draw = (name: 'shrub' | 'grass', plants: TreePlacement[]) => meshes[name].map((mesh, i) => (
     <Instances key={`${name}-${i}`} geometry={mesh.geometry} material={mats[name]} plants={plants} />
   ));
@@ -107,7 +107,7 @@ export function RealisticVegetation({ terrain, section, highQuality }: {
 }) {
   const layout = useMemo(() => scatter(terrain, section), [terrain, section]);
   // Undergrowth only in sections near the view centre and when zoomed in.
-  const understory = useSectionNearCamera(section, highQuality ? 26 : 14, highQuality ? 70 : 45);
+  const understory = useSectionNearCamera(section, highQuality ? 10 : 7, highQuality ? 14 : 9);
   return <group>
     {/* 3D trees are always present: no 2D cards during asset loading or at distance. */}
     <VolumetricTrees pine={layout.pine} broadleaf={layout.broadleaf} highQuality={highQuality} />

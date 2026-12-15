@@ -8,6 +8,8 @@ import { FactionWeapon, TankDetails, TankTurretDetails, CarrierDetails, CarrierT
 import { retargetClips, QUATERNIUS_TO_MIXAMO } from './retargetClips';
 import { splitTurret } from './turretSplit';
 import { animStep } from './animationClock';
+import { bodyGeometry, bodyMaterial, smallMaterial } from './modelGeometry';
+import { drawPose } from './battleFrame';
 import { bakeRifleHold, SOLDIER_RIGS, strideSpeed } from './soldierRig';
 import type { Position, Unit, UnitType } from '../game/types';
 import { CELL_SIZE } from '../game/constants';
@@ -25,6 +27,12 @@ const PRONE_AT = .16;
 /** Where a unit's weapon should point (its live target), or null. */
 export type AimResolver = (unit: Unit) => Position | null;
 
+
+function phaseFor(id: string) {
+  let phase = 0;
+  for (let i = 0; i < id.length; i++) phase = (phase * 31 + id.charCodeAt(i)) | 0;
+  return Math.abs((phase * .618033989) % 1);
+}
 
 const angleDelta = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
@@ -195,7 +203,12 @@ function ImportedInfantry({ faction, unit, scale = 1 }: { faction: FactionId; un
     const prone = roll ? mixer.clipAction(roll) : null;
     const offset = roll ? proneOffset(clone(model), roll) : new THREE.Vector3();
     const idle = action('Idle_Gun') ?? action('Idle_Gun_Pointing') ?? (clips[0] ? mixer.clipAction(clips[0]) : null);
-    if (idle) { idle.play(); mixer.update(0); }
+    if (idle) {
+      idle.play();
+      // Different breathing phases even for troops deployed in the same frame.
+      idle.time = unit ? phaseFor(unit.id) * idle.getClip().duration : 0;
+      mixer.update(0);
+    }
     const feet = SOLDIER_RIGS[faction].feet;
     const stride = (a: THREE.AnimationAction | null, axis: 'x' | 'z') => a ? strideSpeed(model, a.getClip(), feet, axis) : .45;
     const walk = action('Walk'), run = action('Run'), runShoot = action('Run_Shoot');
@@ -214,7 +227,7 @@ function ImportedInfantry({ faction, unit, scale = 1 }: { faction: FactionId; un
   useEffect(() => () => { anim.mixer.stopAllAction(); anim.mixer.uncacheRoot(model); }, [anim, model]);
   useFrame((_, dt) => {
     const a = anim, step = animStep(dt);
-    if (!a.idle) return;
+    if (!a.idle || (unit && step === 0)) return;
     a.clock += step;
     const now = a.clock;
     let shot = false;
@@ -223,11 +236,12 @@ function ImportedInfantry({ faction, unit, scale = 1 }: { faction: FactionId; un
       if (unit.lastDamageTime !== a.lastHit) { a.lastHit = unit.lastDamageTime; a.hitAt = now; }
     }
     // Ground speed in model units per second (the unit group scales the 0.27-tall model by `scale`).
-    const speed = unit ? Math.hypot(unit.vel.x, unit.vel.y) : 0;
+    const speed = unit?.alive && unit.targetPos && !unit.waiting && !unit.engaging && !unit.prone
+      ? Math.hypot(unit.vel.x, unit.vel.y) : 0;
     const v = speed / CELL_SIZE / Math.max(.01, scale);
     const moving = speed > 1;
     // Direction of travel relative to where the soldier faces (he keeps facing a target while moving).
-    const rel = unit && moving ? angleDelta(Math.atan2(unit.vel.y, unit.vel.x) - unit.facing) : 0;
+    const rel = unit && moving ? angleDelta(Math.atan2(unit.vel.y, unit.vel.x) - drawPose(unit).facing) : 0;
     const down = !!unit && unit.alive && !moving && (unit.prone || (unit.inCover && !unit.targetPos));
     if (a.running ? v < .27 : v > .3) a.running = !a.running;
     let want = a.idle, restart = false;
@@ -243,8 +257,13 @@ function ImportedInfantry({ faction, unit, scale = 1 }: { faction: FactionId; un
     else if (now - a.shotAt < .5 && a.shoot) { want = a.shoot; restart = shot; }
     else if (unit && (unit.aiming || unit.engaging || unit.attackTarget) && a.aim) want = a.aim;
     if (want !== a.current || restart) {
-      if (want !== a.current) a.current?.fadeOut(.18);
-      want.reset().setEffectiveWeight(1).fadeIn(restart ? .04 : .18).play();
+      // Keep the planted foot in phase across walk/run/strafe blends.
+      const last = a.current;
+      const phase = last && a.speeds.has(last) && a.speeds.has(want)
+        ? last.time / last.getClip().duration : 0;
+      if (want !== last) last?.fadeOut(.14);
+      want.reset().setEffectiveWeight(1).fadeIn(restart ? .04 : .14).play();
+      if (phase) want.time = phase * want.getClip().duration;
       if (want === a.prone) { want.time = want.getClip().duration * PRONE_AT; want.paused = true; }
       a.current = want;
     }
@@ -323,14 +342,8 @@ function ImportedTank({ faction, unit, aimAt, wrecked }: { faction: FactionId; u
       <group ref={detail} position={t ? [t.x, 0, t.z] : [-.13, 0, 0]}>
         <group ref={detailKick}><group position={t ? [-t.x, 0, -t.z] : [.13, 0, 0]}>
           <TankTurretDetails faction={faction} />
-          {faction === 'aster' && <group>
-            {/* Western-style angular turret bustle over the licensed base hull. */}
-            <Block at={[-0.06, 0.22, 0]} size={[0.31, 0.105, 0.29]} color={FACTIONS.aster.armor} />
-            <Block at={[-0.16, 0.245, 0]} size={[0.12, 0.07, 0.32]} color="#3e4a39" />
-          </group>}
         </group></group>
       </group>
-      {faction === 'aster' && [-1, 1].map(side => <Block key={side} at={[-0.06, 0.095, side * 0.205]} size={[0.48, 0.08, 0.018]} color={FACTIONS.aster.armor} />)}
     </group>
   </group>;
 }
@@ -347,42 +360,29 @@ function Carrier({ faction, unit, aimAt, scale = .6, wrecked }: { faction: Facti
     g.translate(0, 0, -0.155); g.computeVertexNormals(); return g;
   }, [eastern]);
   useEffect(() => () => hull.dispose(), [hull]);
-  const wheels = useRef<(THREE.Group | null)[]>([]), station = useRef<THREE.Group>(null), turret = useRef<THREE.Group>(null);
+  const wheels = useRef<(THREE.Mesh | null)[]>([]), station = useRef<THREE.Group>(null);
   const state = useRef({ roll: 0, yaw: 0 });
   useFrame((_, dt) => {
     if (wrecked || !unit) return;
     const s = state.current, step = animStep(dt);
     // Wheel radius .087 model units; unit speed px/s -> cells/s -> model units/s.
-    const forward = (unit.vel.x * Math.cos(unit.facing) + unit.vel.y * Math.sin(unit.facing)) / 32 / scale;
+    const forward = (unit.vel.x * Math.cos(unit.facing) + unit.vel.y * Math.sin(unit.facing)) / CELL_SIZE / scale;
     s.roll -= forward * step / .087;
     for (const w of wheels.current) if (w) w.rotation.z = s.roll;
     const target = aimAt?.(unit);
     const goal = target ? angleDelta(Math.atan2(target.y - unit.pos.y, target.x - unit.pos.x) - unit.facing) : 0;
     s.yaw += Math.max(-2 * step, Math.min(2 * step, angleDelta(goal - s.yaw)));
     if (station.current) station.current.rotation.y = -s.yaw;
-    if (turret.current) turret.current.rotation.y = -s.yaw;
   });
-  const cx = eastern ? 0.08 : -0.03;
+  const cx = .085;
   return <group name={`faction-model-${faction}-apc`} userData={{ faction, unitType: 'apc' }}>
     <mesh geometry={hull} castShadow receiveShadow><meshStandardMaterial color={f.armor} roughness={0.9} /></mesh>
-    {[-0.25, -0.09, 0.09, 0.25].flatMap((x, i) => [-1, 1].map(side => <group key={`${i}/${side}`} position={[x, 0.105, side * 0.18]}
-      ref={el => { wheels.current[i * 2 + (side + 1) / 2] = el; }}>
-      <mesh rotation={[Math.PI / 2, 0, 0]} castShadow><cylinderGeometry args={[0.087, 0.087, 0.065, 12]} /><meshStandardMaterial color="#242824" roughness={1} /></mesh>
-      <mesh position={[0, 0, side * 0.037]} rotation={[Math.PI / 2, 0, 0]}><cylinderGeometry args={[0.043, 0.043, 0.008, 10]} /><meshStandardMaterial color={f.kit} roughness={0.8} /></mesh>
-      {/* Hub bolts make the wheel's turning visible. */}
-      {[0, 1, 2].map(k => <mesh key={k} position={[Math.cos(k * 2.09) * .028, Math.sin(k * 2.09) * .028, side * 0.042]}><boxGeometry args={[.012, .012, .006]} /><meshStandardMaterial color="#1d211d" /></mesh>)}
-    </group>))}
-    <group ref={turret} position={[cx, 0, 0]}><group position={[-cx, 0, 0]}>
-      <mesh position={[cx, eastern ? 0.275 : 0.355, 0]} castShadow>
-        <cylinderGeometry args={[eastern ? 0.065 : 0.055, 0.085, 0.065, eastern ? 10 : 4]} /><meshStandardMaterial color={f.kit} roughness={0.85} />
-      </mesh>
-      <Block at={[0.16, eastern ? 0.29 : 0.385, 0]} size={[eastern ? 0.21 : 0.13, 0.014, 0.015]} color="#262d27" />
-    </group></group>
-    <Block at={[-0.32, 0.18, 0]} size={[0.012, 0.12, 0.21]} color={f.kit} />
-    <Block at={[-0.25, 0.36, -0.11]} size={[0.005, 0.24, 0.005]} color="#282e26" />
-    {[-1, 1].map(side => <Block key={side} at={[0.29, 0.205, side * 0.10]} size={[0.02, 0.025, 0.035]} color="#d6c9a0" />)}
+    {[-.25, -.09, .09, .25].flatMap((x, i) => [-1, 1].map(side =>
+      <mesh key={i + '/' + side} position={[x, .09, side * .17]} scale={[1, 1, side]}
+        geometry={bodyGeometry(faction, 'hub')} material={bodyMaterial} dispose={null} castShadow receiveShadow
+        ref={el => { wheels.current[i * 2 + (side + 1) / 2] = el; }} />))}
     <CarrierDetails faction={faction} />
-    <group ref={station} position={[.09, 0, 0]}><group position={[-.09, 0, 0]}><CarrierTurretDetails faction={faction} /></group></group>
+    <group ref={station} position={[cx, 0, 0]}><group position={[-cx, 0, 0]}><CarrierTurretDetails faction={faction} /></group></group>
   </group>;
 }
 
@@ -484,11 +484,32 @@ export function FactionUnitModel({ faction, type, unit, aimAt, scale, wrecked }:
   return wrecked && type !== 'infantry' ? <Wreck>{model}</Wreck> : <>{model}</>;
 }
 
+/** Shared low-cost 3D silhouettes for figures too small to resolve individual moving parts. */
+export function TacticalModel({ faction, unit }: { faction: FactionId; unit: Unit }) {
+  const part = unit.type === 'infantry' ? 'infantry' : unit.type === 'tank' ? 'tankSmall' : 'apcSmall';
+  const ref = useRef<THREE.Mesh>(null);
+  const phase = useMemo(() => phaseFor(unit.id) * Math.PI * 2, [unit.id]);
+  const stride = useRef(phase);
+  useFrame((_, dt) => {
+    const model = ref.current;
+    if (!model || part !== 'infantry') return;
+    const speed = unit.targetPos && !unit.waiting && !unit.engaging ? Math.hypot(unit.vel.x, unit.vel.y) : 0;
+    const step = animStep(dt);
+    stride.current += step * speed * .74;
+    const prone = unit.prone || (unit.inCover && !unit.targetPos);
+    const lean = prone ? -1.42 : speed > 1 ? -.16 + .045 * Math.sin(stride.current) : 0;
+    model.rotation.z += (lean - model.rotation.z) * (1 - Math.exp(-step * 15));
+    model.position.y = prone ? .044 : speed > 1 ? Math.abs(Math.sin(stride.current)) * .014 : 0;
+  });
+  return <mesh ref={ref} geometry={bodyGeometry(faction, part)} material={smallMaterial}
+    castShadow receiveShadow dispose={null} />;
+}
+
 export function FactionPreview({ faction }: { faction: FactionId }) {
-  return <Canvas orthographic frameloop="demand" dpr={[1, 1.5]} camera={{ position: [1.3, 1, 1.6], zoom: 150, near: 0.1, far: 50 }} gl={{ alpha: true, antialias: true }}>
+  return <Canvas orthographic frameloop="demand" dpr={[1, 1.5]} camera={{ position: [1.1, .82, 2.4], zoom: 177, near: 0.1, far: 50 }} gl={{ alpha: true, antialias: true }}>
     <ambientLight intensity={1.4} /><directionalLight position={[2, 4, 3]} intensity={3} />
-    <group position={[-0.28, -0.12, 0]} rotation={[0, -0.3, 0]}><FactionUnitModel faction={faction} type="tank" /></group>
-    <group position={[0.36, -0.12, -0.1]} rotation={[0, -0.3, 0]} scale={0.8}><FactionUnitModel faction={faction} type="apc" /></group>
-    <group position={[0.25, -0.12, 0.22]} scale={1.6}><FactionUnitModel faction={faction} type="infantry" /></group>
+    <group position={[-.45, -.14, .02]} rotation={[0, -.16, 0]}><FactionUnitModel faction={faction} type="tank" /></group>
+    <group position={[.47, -.16, -.18]} rotation={[0, -.13, 0]} scale={.86}><FactionUnitModel faction={faction} type="apc" /></group>
+    <group position={[.22, -.15, .31]} scale={1.45} rotation={[0, -.6, 0]}><FactionUnitModel faction={faction} type="infantry" /></group>
   </Canvas>;
 }

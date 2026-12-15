@@ -1,7 +1,8 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 /**
- * The licensed tank model is one mesh, so its turret cannot turn on its own.
+ * The GLB loader creates one mesh per material, with moving parts in several.
  * Its parts are separate pieces of geometry, though: split them into hull and
  * turret by position. The turret body is the largest piece standing on the
  * hull deck; with it go every piece on top of its footprint (hatches,
@@ -16,10 +17,17 @@ import * as THREE from 'three';
  */
 export function splitTurret(root: THREE.Object3D): THREE.Group | null {
   root.updateMatrixWorld(true);
-  const mesh = (() => { let m: THREE.Mesh | null = null; root.traverse(o => { if (!m && (o as THREE.Mesh).isMesh) m = o as THREE.Mesh; }); return m as THREE.Mesh | null; })();
-  if (!mesh) return null;
-  const toRoot = new THREE.Matrix4().copy(root.matrixWorld).invert().multiply(mesh.matrixWorld);
-  const geometry = mesh.geometry.clone().applyMatrix4(toRoot);
+  const meshes: THREE.Mesh<THREE.BufferGeometry, THREE.Material>[] = [];
+  root.traverse(o => {
+    if (o instanceof THREE.Mesh && !Array.isArray(o.material)) meshes.push(o);
+  });
+  if (!meshes.length) return null;
+  // Collect every material before partitioning. Otherwise the hatch, sights
+  // and trim stay behind when their parent surface turns.
+  const inverse = root.matrixWorld.clone().invert();
+  const geometry = mergeGeometries(meshes.map(mesh =>
+    mesh.geometry.clone().applyMatrix4(new THREE.Matrix4().multiplyMatrices(inverse, mesh.matrixWorld))), true);
+  if (!geometry) return null;
   const position = geometry.getAttribute('position');
   const index = geometry.index ?? new THREE.BufferAttribute(new Uint32Array(Array.from({ length: position.count }, (_, i) => i)), 1);
   const triangles = index.count / 3;
@@ -83,11 +91,13 @@ export function splitTurret(root: THREE.Object3D): THREE.Group | null {
     g.computeBoundingBox(); g.computeBoundingSphere();
     return g;
   };
-  const hullMesh = mesh, turretMesh = new THREE.Mesh(subset(1), mesh.material);
-  hullMesh.geometry = subset(0);
+  const materials = meshes.map(mesh => mesh.material);
+  const hullMesh = new THREE.Mesh(subset(0), materials), turretMesh = new THREE.Mesh(subset(1), materials);
+  hullMesh.name = 'hull';
+  hullMesh.castShadow = meshes.some(m => m.castShadow);
+  hullMesh.receiveShadow = meshes.some(m => m.receiveShadow);
   // The baked geometry is in root space: the hull mesh hangs straight off the root.
-  hullMesh.parent?.remove(hullMesh);
-  hullMesh.position.set(0, 0, 0); hullMesh.quaternion.identity(); hullMesh.scale.set(1, 1, 1);
+  for (const mesh of meshes) mesh.removeFromParent();
   root.add(hullMesh);
   turretMesh.name = 'turret'; turretMesh.castShadow = hullMesh.castShadow; turretMesh.receiveShadow = hullMesh.receiveShadow;
   const pivot = new THREE.Group();

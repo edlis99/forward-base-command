@@ -20,6 +20,7 @@ import { MAP_SECTIONS, MapSection } from './mapSections';
 import { meshHeight } from './groundCover';
 import { CampaignMap } from '../components/CampaignMap';
 import { cameraView } from './cameraView';
+import { visibleGround } from './visibleGround';
 import { SETTLEMENTS } from '../game/maps/settlements';
 import { PLAYABLE_CELLS } from '../game/maps/geography';
 import { FOB_RULES, visibleFobs } from '../game/fob';
@@ -33,7 +34,7 @@ import { RealisticVegetation } from './RealisticVegetation';
 import { refitInstances } from './instanceBounds';
 import { foliageMaterial } from './foliageMaterial';
 import { BUSH_FAR, BUSH_NEAR } from './bushGeometry';
-import { useDistMode } from './viewLod';
+import { useCloseMode } from './viewLod';
 import { ViewLodDriver } from './ViewLodDriver';
 import { DistForest } from './DistForest';
 import { QualityGovernor } from './QualityGovernor';
@@ -43,8 +44,9 @@ import { hedgerowBushes } from './hedgerowBushes';
 import { getTerrainAt } from '../game/terrain';
 import { EffectsLayer } from './CombatFx';
 import { factionFor } from '../game/factions';
-import { FactionUnitModel } from './FactionModels';
-import { setAnimationTimeScale } from './animationClock';
+import { FactionUnitModel, TacticalModel } from './FactionModels';
+import { setAnimationStep } from './animationClock';
+import { BattleFrame, drawPose } from './battleFrame';
 import { coverLabel, isOccupyableCover, coverState, unitStatus } from '../game/cover';
 import { controllable, selectUnits } from '../game/selection';
 import { Shield, Footprints, Truck, Crosshair } from 'lucide-react';
@@ -83,8 +85,26 @@ interface SceneProps {
   onChange: () => void;
   /** Called once the scene has drawn its first frames (the game lifts its loading screen). */
   onReady?: () => void;
+  running?: boolean;
   /** Ref to the HTML overlay div used to draw the screen-space selection rectangle. */
   overlayRef: React.MutableRefObject<HTMLDivElement | null>;
+}
+
+// Step first, then move the camera, project the badges and draw this same frame.
+function BattleDriver({ gameStateRef, inputRef, running }: Pick<SceneProps, 'gameStateRef' | 'inputRef' | 'running'>) {
+  const clock = useMemo(() => new BattleFrame(), []);
+  useEffect(() => {
+    const suspend = () => {
+      if (gameStateRef.current) clock.advance(gameStateRef.current, inputRef.current, 0, false);
+    };
+    document.addEventListener('visibilitychange', suspend);
+    return () => { document.removeEventListener('visibilitychange', suspend); setAnimationStep(undefined); };
+  }, [clock, gameStateRef, inputRef]);
+  useFrame((_, delta) => {
+    const game = gameStateRef.current;
+    if (game) setAnimationStep(clock.advance(game, inputRef.current, delta, !!running && !document.hidden));
+  }, -3);
+  return null;
 }
 
 // ---------- Terrain ----------
@@ -100,7 +120,7 @@ const FLAT_TYPES = new Set([
 
 // Only nearby sections allocate geometry, vegetation and road textures. Unit
 // simulation remains global: leaving the camera does not freeze a battle.
-function TerrainMesh({ terrain, regional, highQuality, grass }: { terrain: TerrainCell[][]; regional: boolean; highQuality: boolean; grass: boolean }) {
+const TerrainMesh = React.memo(function TerrainMesh({ terrain, regional, highQuality, grass }: { terrain: TerrainCell[][]; regional: boolean; highQuality: boolean; grass: boolean }) {
   const { camera, gl } = useThree();
   const frustum = useMemo(() => new THREE.Frustum(), []);
   const matrix = useMemo(() => new THREE.Matrix4(), []);
@@ -108,11 +128,14 @@ function TerrainMesh({ terrain, regional, highQuality, grass }: { terrain: Terra
     new THREE.Vector3(s.x - 8, -5, s.y - 8), new THREE.Vector3(s.x + s.width + 8, 7, s.y + s.height + 8))), []);
   const [visible, setVisible] = useState<MapSection[]>([]);
   const previous = useRef('');
+  const previousView = useMemo(() => new THREE.Matrix4(), []);
   // The High setting's grass layers, drawn by each section on its own ground triangles.
   const shells = useGrassShells(terrain, regional, highQuality && grass);
   useFrame(() => {
-    camera.updateMatrixWorld();
-    frustum.setFromProjectionMatrix(matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    if (previousView.equals(matrix)) return;
+    previousView.copy(matrix);
+    frustum.setFromProjectionMatrix(matrix);
     const next = MAP_SECTIONS.filter((_, i) => frustum.intersectsBox(boxes[i]));
     const key = next.map(s => s.id).join('|');
     if (key !== previous.current) {
@@ -126,9 +149,9 @@ function TerrainMesh({ terrain, regional, highQuality, grass }: { terrain: Terra
     </mesh>
     {visible.map(section => <TerrainSection key={section.id} terrain={terrain} regional={regional} section={section} highQuality={highQuality} shells={shells} />)}
   </group>;
-}
+});
 
-function TerrainSection({ terrain, regional, section, highQuality, shells }: { terrain: TerrainCell[][]; regional: boolean; section: MapSection; highQuality: boolean; shells: GrassLayers | null }) {
+const TerrainSection = React.memo(function TerrainSection({ terrain, regional, section, highQuality, shells }: { terrain: TerrainCell[][]; regional: boolean; section: MapSection; highQuality: boolean; shells: GrassLayers | null }) {
   const groups = useMemo(() => {
     const byType: Record<string, { positions: [number, number, number][]; sizes: [number, number, number][] }> = {};
     for (let y = section.y; y < section.y + section.height; y++) for (let x = section.x; x < section.x + section.width; x++) {
@@ -165,7 +188,7 @@ function TerrainSection({ terrain, regional, section, highQuality, shells }: { t
       </React.Suspense>
     </group>
   );
-}
+});
 
 
 /**
@@ -432,7 +455,7 @@ function HedgerowInstances({ terrain, section }: { terrain: TerrainCell[][]; sec
   }, [bushes, terrain]);
 
   // Far out, a bush is a pixel or two: its smaller ball does as well (viewLod.ts).
-  const far = useDistMode();
+  const far = !useCloseMode();
   if (bushes.length === 0) return null;
   return (
     <instancedMesh ref={ref} args={[undefined, undefined, bushes.length]} geometry={far ? BUSH_FAR : BUSH_NEAR} material={foliageMaterial()}
@@ -466,6 +489,7 @@ function drapeRing(ring: THREE.Mesh, cx: number, cz: number, baseY: number, faci
 // ---------- Units layer (with selection/preview/hover rings) ----------
 function UnitsLayer({ gameStateRef, inputRef }: { gameStateRef: React.MutableRefObject<GameState>; inputRef: React.MutableRefObject<InputState> }) {
   const { camera, size } = useThree();
+  const detailed = useCloseMode();
   const hoverVector = useMemo(() => new THREE.Vector3(), []);
   const groupRef = useRef<THREE.Group>(null);
   const unitRefs = useRef<Map<string, THREE.Group>>(new Map());
@@ -496,7 +520,6 @@ function UnitsLayer({ gameStateRef, inputRef }: { gameStateRef: React.MutableRef
     const state = gameStateRef.current;
     // Game time: a paused battlefield keeps its wrecks and freezes its animations.
     const now = state.time;
-    setAnimationTimeScale(state.paused || state.gameOver ? 0 : state.timeScale ?? 1);
     for (const u of state.units) if (!u.alive && !deathAtRef.current.has(u.id)) {
       // Units already dead when the battlefield first renders are not replayed.
       deathAtRef.current.set(u.id, knownIdsRef.current === '' ? -1e9 : now);
@@ -507,7 +530,7 @@ function UnitsLayer({ gameStateRef, inputRef }: { gameStateRef: React.MutableRef
       forceRender();
       return;
     }
-    const t = performance.now() * 0.001;
+    const t = now;
     const pulse = 1.0 + Math.sin(t * 6) * 0.08;
     const hoverId = pickScreenUnit(state, camera, size.width, size.height, inputRef.current.mousePos, hoverVector)?.id;
 
@@ -523,15 +546,25 @@ function UnitsLayer({ gameStateRef, inputRef }: { gameStateRef: React.MutableRef
         for (const m of [selRefs, previewRefs, hoverRefs, suppRefs, blipRefs]) { const o = m.current.get(u.id); if (o) o.visible = false; }
         continue;
       }
+      const pose = drawPose(u);
       const ref = unitRefs.current.get(u.id);
+      // Avoid doing terrain, tilt and ring work across the whole board.
+      if (!visibleGround.contains(pose.x / S, pose.y / S, 6) ||
+          (u.team === 'enemy' && !u.spottedByEnemy && u.detectionLevel <= .3)) {
+        if (ref) ref.visible = false;
+        const blip = blipRefs.current.get(u.id);
+        if (blip) blip.visible = false;
+        continue;
+      }
       if (ref) {
-        ref.position.x = u.pos.x / S;
-        ref.position.z = u.pos.y / S;
+        ref.position.x = pose.x / S;
+        ref.position.z = pose.y / S;
         if (u.type === 'tank' || u.type === 'apc') {
           // Hulls pitch and roll with the ground under their tracks / wheels
           // (on a bridge: with its deck).
-          const fx = Math.cos(u.facing), fz = Math.sin(u.facing), d = .45, cx = u.pos.x / S, cz = u.pos.y / S;
-          const ground = hullSurface(cx, cz).at;
+          const fx = Math.cos(pose.facing), fz = Math.sin(pose.facing), d = .18, cx = pose.x / S, cz = pose.y / S;
+          const surface = hullSurface(cx, cz);
+          const ground = surface.onDeck ? surface.at : (x: number, z: number) => meshHeight(state.terrain, x, z);
           const front = ground(cx + fx * d, cz + fz * d), back = ground(cx - fx * d, cz - fz * d);
           const left = ground(cx - fz * d, cz + fx * d), right = ground(cx + fz * d, cz - fx * d);
           const tilt = tiltRef.current.get(u.id) ?? { p: 0, r: 0 };
@@ -541,19 +574,23 @@ function UnitsLayer({ gameStateRef, inputRef }: { gameStateRef: React.MutableRef
           tiltRef.current.set(u.id, tilt);
           // Only the hull tilts: the rings round it stay on the ground (tilted
           // with it on a bank, one side sank into the slope out of sight).
-          ref.rotation.set(0, -u.facing, 0);
+          ref.rotation.set(0, -pose.facing, 0);
           const hull = tiltRefs.current.get(u.id);
           if (hull) { hull.rotation.order = 'ZXY'; hull.rotation.set(tilt.r, 0, tilt.p); }
-        } else ref.rotation.y = -u.facing;
+        } else ref.rotation.y = -pose.facing;
         // Sink into trench when standing in a trench cell — smooth tween in/out (~0.4s).
-        const gx = Math.floor(u.pos.x / S);
-        const gy = Math.floor(u.pos.y / S);
+        const gx = Math.floor(pose.x / S);
+        const gy = Math.floor(pose.y / S);
         const cell = state.terrain[gy]?.[gx];
         const inTrench = cell?.type === 'trench' && u.type === 'infantry';
-        const gY = surfaceY(u.pos.x / S, u.pos.y / S);
-        const targetY = gY + (inTrench ? -0.08 : 0);
-        const k = 1 - Math.exp(-dt * 8); // ~0.4s ease
-        ref.position.y += (targetY - ref.position.y) * k;
+        const support = hullSurface(pose.x / S, pose.y / S);
+        const gY = support.onDeck ? support.at(pose.x / S, pose.y / S) : meshHeight(state.terrain, pose.x / S, pose.y / S);
+        const k = 1 - Math.exp(-dt * 8);
+        // Follow the rendered triangles directly. Ease only the trench offset
+        // so feet and wheels never lag behind the slope they are traversing.
+        const sink = ref.userData.sink ?? 0;
+        ref.userData.sink = sink + ((inTrench ? -.08 : 0) - sink) * k;
+        ref.position.y = gY + ref.userData.sink;
         // Digging crouch: squash + slight bob — tweened too. Prone and in-cover
         // soldiers now lie down in their animation instead of being squashed.
         const isDigging = u.order === 'entrench';
@@ -572,7 +609,7 @@ function UnitsLayer({ gameStateRef, inputRef }: { gameStateRef: React.MutableRef
         const contactOnly = u.team === 'enemy' && !(u.spottedByEnemy && u.detectionLevel >= 0.7) && u.detectionLevel > 0.3;
         bl.visible = contactOnly;
         if (contactOnly) {
-          bl.position.set(u.pos.x / S, surfaceY(u.pos.x / S, u.pos.y / S) + 0.9, u.pos.y / S);
+          bl.position.set(pose.x / S, surfaceY(pose.x / S, pose.y / S) + 0.9, pose.y / S);
           bl.rotation.y = t * 1.2;
           const s3 = 1 + Math.sin(t * 4) * 0.1;
           bl.scale.set(s3, s3, s3);
@@ -581,11 +618,11 @@ function UnitsLayer({ gameStateRef, inputRef }: { gameStateRef: React.MutableRef
       }
       // On a bridge the rings ride above the deck's kerbs instead of cutting
       // through them. (Grass never hides them: it is drawn without depth.)
-      const under = hullSurface(u.pos.x / S, u.pos.y / S);
+      const under = hullSurface(pose.x / S, pose.y / S);
       const ringLift = under.onDeck ? DECK_RING_LIFT : 0;
       // The rings lie on the ground as drawn (on a deck, on the deck), so none sinks into a slope or a bank.
       const ground = under.onDeck ? under.at : (x: number, z: number) => meshHeight(state.terrain, x, z);
-      const lay = (ring: THREE.Mesh) => { if (ref) drapeRing(ring, u.pos.x / S, u.pos.y / S, ref.position.y, u.facing, ground); };
+      const lay = (ring: THREE.Mesh) => { if (ref) drapeRing(ring, pose.x / S, pose.y / S, ref.position.y, pose.facing, ground); };
       const sel = selRefs.current.get(u.id);
       if (sel) {
         sel.visible = u.selected && (u.team === 'player' || u.spottedByEnemy);
@@ -626,8 +663,10 @@ function UnitsLayer({ gameStateRef, inputRef }: { gameStateRef: React.MutableRef
           {/* The hull and its contact shadow pitch and roll with the ground; the rings stay on it. */}
           <group ref={(el) => { if (el) tiltRefs.current.set(u.id, el); else tiltRefs.current.delete(u.id); }}>
             <group scale={UNIT_SCALE[u.type]}>
-              <FactionUnitModel faction={factionFor(gameStateRef.current, u.team).id} type={u.type} unit={u}
-                aimAt={aimAt} scale={UNIT_SCALE[u.type]} wrecked={!u.alive} />
+              {detailed || !u.alive || u.type === 'helicopter'
+                ? <FactionUnitModel faction={factionFor(state, u.team).id} type={u.type} unit={u}
+                    aimAt={aimAt} scale={UNIT_SCALE[u.type]} wrecked={!u.alive} />
+                : <TacticalModel faction={factionFor(state, u.team).id} unit={u} />}
             </group>
             <mesh geometry={contactShadowGeometry} material={contactShadowMaterials[u.type]} position={[0, .006, 0]} renderOrder={-1}
               scale={[CONTACT[u.type].length, 1, CONTACT[u.type].width]} raycast={() => null} />
@@ -993,13 +1032,13 @@ function CanopyReveal({ gameStateRef }: { gameStateRef: React.MutableRefObject<G
 // ---------- Selected-unit path lines ----------
 function PathsLayer({ gameStateRef }: { gameStateRef: React.MutableRefObject<GameState> }) {
   const ref = useRef<THREE.LineSegments>(null);
-  const posBuf = useRef<Float32Array>(new Float32Array(3000));
+  const position = useMemo(() => new THREE.BufferAttribute(new Float32Array(3000), 3).setUsage(THREE.DynamicDrawUsage), []);
   useFrame(() => {
     const state = gameStateRef.current;
-    const positions = posBuf.current;
+    const positions = position.array;
     let count = 0;
     const push = (a: { x: number; y: number }, b: { x: number; y: number }) => {
-      if (count + 2 > 500) return;
+      if (count + 2 > position.count) return;
       const i = count * 3;
       positions[i] = a.x / S; positions[i + 1] = surfaceY(a.x / S, a.y / S) + 0.25; positions[i + 2] = a.y / S;
       positions[i + 3] = b.x / S; positions[i + 4] = surfaceY(b.x / S, b.y / S) + 0.25; positions[i + 5] = b.y / S;
@@ -1007,21 +1046,24 @@ function PathsLayer({ gameStateRef }: { gameStateRef: React.MutableRefObject<Gam
     };
     for (const u of state.units) {
       if (!u.alive || !u.selected || u.team !== 'player') continue;
-      let prev = u.pos;
+      let prev: { x: number; y: number } = drawPose(u);
       if (u.targetPos) { push(prev, u.targetPos); prev = u.targetPos; }
       for (const wp of u.path) { push(prev, wp); prev = wp; }
       for (const wp of u.waypoints) { push(prev, wp); prev = wp; }
     }
     if (ref.current) {
       const geo = ref.current.geometry as THREE.BufferGeometry;
-      geo.setAttribute('position', new THREE.BufferAttribute(positions.slice(0, count * 3), 3));
+      ref.current.visible = count > 0;
+      if (!count) return;
       geo.setDrawRange(0, count);
-      geo.attributes.position.needsUpdate = true;
+      position.clearUpdateRanges();
+      position.addUpdateRange(0, count * 3);
+      position.needsUpdate = true;
     }
   });
   return (
-    <lineSegments ref={ref}>
-      <bufferGeometry />
+    <lineSegments ref={ref} frustumCulled={false}>
+      <bufferGeometry><primitive object={position} attach="attributes-position" /></bufferGeometry>
       <lineBasicMaterial color="#7ec0ff" transparent opacity={0.55} />
     </lineSegments>
   );
@@ -1086,7 +1128,8 @@ function MovementDebugLayer({ gameStateRef }: { gameStateRef: React.MutableRefOb
 
 /** Same projected anchor for clicking, hover, box selection and the readable unit badge. */
 function screenUnit(unit: Unit, camera: THREE.Camera, width: number, height: number, v: THREE.Vector3) {
-  v.set(unit.pos.x / S, surfaceY(unit.pos.x / S, unit.pos.y / S) + (unit.type === 'helicopter' ? 1.5 : .2), unit.pos.y / S).project(camera);
+  const pose = drawPose(unit);
+  v.set(pose.x / S, surfaceY(pose.x / S, pose.y / S) + (unit.type === 'helicopter' ? 1.5 : .2), pose.y / S).project(camera);
   return { x: (v.x * .5 + .5) * width, y: (-v.y * .5 + .5) * height - 12,
     visible: v.z >= -1 && v.z <= 1 && Math.abs(v.x) <= 1 && Math.abs(v.y) <= 1 };
 }
@@ -1102,7 +1145,8 @@ function pickScreenUnit(state: GameState, camera: THREE.Camera, width: number, h
   for (const unit of state.units.filter(controllable)) {
     const p = screenUnit(unit, camera, width, height, v);
     if (!p.visible) continue;
-    v.set(unit.pos.x / S, surfaceY(unit.pos.x / S, unit.pos.y / S) + (unit.type === 'helicopter' ? 1.2 : 0), unit.pos.y / S).project(camera);
+    const pose = drawPose(unit);
+    v.set(pose.x / S, surfaceY(pose.x / S, pose.y / S) + (unit.type === 'helicopter' ? 1.2 : 0), pose.y / S).project(camera);
     const gx = (v.x * .5 + .5) * width, gy = (-v.y * .5 + .5) * height;
     const sx = p.x - gx, sy = p.y - gy, len2 = sx * sx + sy * sy || 1;
     const t = Math.max(0, Math.min(1, ((at.x - gx) * sx + (at.y - gy) * sy) / len2));
@@ -1501,9 +1545,11 @@ function CameraRig({ inputRef, gameStateRef }: { inputRef: React.MutableRefObjec
     // Never inside a hill: stay above the ground under the camera (less margin fully zoomed in).
     camera.position.set(camX, Math.max(ty + d * CAMERA_HEIGHT, surfaceY(camX, camZ) + Math.min(1.5, .4 + d * .25)), camZ);
     camera.lookAt(targetRef.current.x, ty, targetRef.current.z);
+    camera.userData.focusY = ty;
     // The view's outline on the ground, for the minimap: rays through the
     // corners of the part of the screen the HUD leaves open.
     camera.updateMatrixWorld();
+    visibleGround.fit(camera);
     const top = 1 - 2 * Math.min(42, size.height / 2) / size.height, bottom = 1 - 2 * Math.max(42, size.height - 212) / size.height;
     cameraView.corners = VIEW_CORNERS.map(([nx, edge]) => {
       ndc.set(nx, edge ? top : bottom);
@@ -1535,8 +1581,9 @@ const SUN_DISTANCE = 150, SUN_DEPTH = 70;
 function SunLight({ mapSize }: { mapSize: number }) {
   const { camera } = useThree();
   const ref = useRef<THREE.DirectionalLight>(null);
+  const last = useRef({ u: NaN, v: NaN, spanU: NaN, spanV: NaN, age: 0 });
   const tmp = useMemo(() => ({ ndc: new THREE.Vector3(), dir: new THREE.Vector3(), p: new THREE.Vector3(), c: new THREE.Vector3() }), []);
-  useFrame(() => {
+  useFrame((_, dt) => {
     const light = ref.current;
     if (!light) return;
     camera.updateMatrixWorld();
@@ -1557,6 +1604,15 @@ function SunLight({ mapSize }: { mapSize: number }) {
     const sizeU = Math.min(420, fit(maxU - minU)), sizeV = Math.min(420, fit(maxV - minV));
     const texelU = sizeU / mapSize, texelV = sizeV / mapSize;
     const cu = Math.round((minU + maxU) / 2 / texelU) * texelU, cv = Math.round((minV + maxV) / 2 / texelV) * texelV;
+    // A stationary view can reuse the shadow pass between simulation ticks.
+    // Always redraw when the snapped projection moves or changes size.
+    const cache = last.current;
+    cache.age += dt;
+    if (cache.u === cu && cache.v === cv && cache.spanU === sizeU && cache.spanV === sizeV &&
+        cache.age < (sizeU > 44 ? .095 : .045)) return;
+    cache.u = cu; cache.v = cv; cache.spanU = sizeU; cache.spanV = sizeV; cache.age = 0;
+    light.shadow.autoUpdate = false;
+    light.shadow.needsUpdate = true;
     tmp.c.set(0, 0, 0).addScaledVector(SUN_X, cu).addScaledVector(SUN_Y, cv).addScaledVector(SUN_Z, w / n);
     light.target.position.copy(tmp.c); light.target.updateMatrixWorld();
     light.position.copy(tmp.c).addScaledVector(SUN_Z, SUN_DISTANCE);
@@ -1603,7 +1659,7 @@ function TerrainReadout({ gameStateRef, inputRef }: Pick<SceneProps, 'gameStateR
 }
 
 // ---------- Scene root ----------
-const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, inputRef, onChange, onReady }) => {
+const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, inputRef, onChange, onReady, running }) => {
   const terrain = gameStateRef.current.terrain;
   // Shared height sampler used by every layer that only holds a gameStateRef.
   setActiveTerrain(terrain);
@@ -1648,6 +1704,7 @@ const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, input
         {/* Cool counter-light from the opposite side to lift shadow interiors */}
         <directionalLight position={[-50, 40, -35]} intensity={0.25} color="#9fb6c8" />
 
+        <BattleDriver gameStateRef={gameStateRef} inputRef={inputRef} running={running} />
         <UnitBadgePositions gameStateRef={gameStateRef} elements={unitBadges} />
         <SettlementLabelPositions elements={settlementLabels} />
         <CameraRig inputRef={inputRef} gameStateRef={gameStateRef} />

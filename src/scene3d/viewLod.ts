@@ -24,7 +24,12 @@ export function nextDistMode(was: boolean, pixels: number): boolean {
   return was ? pixels < DIST_LEAVE : pixels < DIST_ENTER;
 }
 
-const state = { dist: false, pixels: 99, forestReady: false };
+/** Hysteresis prevents rebuilding the rigs while hovering near the transition. */
+export function nextCloseMode(current: boolean, pixels: number) {
+  return current ? pixels >= 46 : pixels > 56;
+}
+
+const state = { close: false, dist: false, pixels: 99, forestReady: false };
 const listeners = new Set<() => void>();
 /** `?dist=on` or `?dist=off` in the page's address holds the far levels on or off (for looking at them side by side). */
 const forced = typeof location === 'undefined' ? null : new URLSearchParams(location.search).get('dist');
@@ -33,12 +38,14 @@ const forced = typeof location === 'undefined' ? null : new URLSearchParams(loca
 export function updateViewLod(cameraHeight: number, viewportHeight: number) {
   state.pixels = pixelsPerCell(cameraHeight, viewportHeight);
   const next = forced === 'on' ? true : forced === 'off' ? false : nextDistMode(state.dist, state.pixels);
-  if (next === state.dist) return;
+  const close = nextCloseMode(state.close, state.pixels);
+  if (next === state.dist && close === state.close) return;
+  state.close = close;
   state.dist = next;
   listeners.forEach(listener => listener());
 }
 export function resetViewLod() {
-  state.dist = false; state.pixels = 99; state.forestReady = false;
+  state.close = false; state.dist = false; state.pixels = 99; state.forestReady = false;
   listeners.forEach(listener => listener());
 }
 /** The far forest says when it is laid out: the sections' own trees keep showing until it is. */
@@ -46,6 +53,10 @@ export function setDistForestReady(ready: boolean) {
   if (state.forestReady === ready) return;
   state.forestReady = ready;
   listeners.forEach(listener => listener());
+}
+const getCloseMode = () => state.close;
+export function useCloseMode() {
+  return useSyncExternalStore(subscribeViewLod, getCloseMode, getCloseMode);
 }
 export const getDistMode = () => state.dist;
 export const getDistForest = () => state.dist && state.forestReady;

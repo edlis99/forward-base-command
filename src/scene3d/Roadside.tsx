@@ -1,3 +1,4 @@
+import { visibleGround, windowInstances } from './visibleGround';
 import React, { useEffect, useMemo } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
@@ -110,16 +111,17 @@ export function Roadside({ terrain }: { terrain: TerrainCell[][] }) {
     const wireMaterial = new THREE.LineBasicMaterial({ color: '#16191b', transparent: true, opacity: .8, depthWrite: false });
     const wires = new THREE.LineSegments(wireGeometry, wireMaterial);
     wires.frustumCulled = false; wires.raycast = () => null;
-    return { poles, lamps, crosses, wires, material };
+    return { poles, lamps, crosses, wires, material, windows: [poles, lamps, crosses].map(m => windowInstances(m)) };
   }, [plan, terrain]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => () => {
-    for (const mesh of [meshes.poles, meshes.lamps, meshes.crosses]) mesh.geometry.dispose();
+    for (const mesh of [meshes.poles, meshes.lamps, meshes.crosses]) { mesh.dispose(); mesh.geometry.dispose(); }
     meshes.wires.geometry.dispose(); (meshes.wires.material as THREE.Material).dispose(); meshes.material.dispose();
   }, [meshes]);
 
   // Wires are fine lines: they thin out and fade as the camera climbs, so a far view is not scored with them.
   useFrame(({ camera }) => {
+    for (const update of meshes.windows) update(visibleGround);
     (meshes.wires.material as THREE.LineBasicMaterial).opacity = .8 * (1 - THREE.MathUtils.smoothstep(camera.position.y, 20, 42));
     meshes.wires.visible = camera.position.y < 42;
   });

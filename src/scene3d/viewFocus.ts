@@ -11,7 +11,7 @@ const forward = new THREE.Vector3();
  */
 export function viewFocus(camera: THREE.Camera, out: { x: number; z: number }) {
   camera.getWorldDirection(forward);
-  const run = forward.y < -.05 ? camera.position.y / -forward.y : 0;
+  const run = forward.y < -.05 ? (camera.position.y - (camera.userData.focusY ?? 0)) / -forward.y : 0;
   out.x = camera.position.x + forward.x * run;
   out.z = camera.position.z + forward.z * run;
   return out;

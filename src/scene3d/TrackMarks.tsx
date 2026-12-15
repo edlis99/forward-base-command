@@ -71,9 +71,7 @@ export function TrackMarks({ gameStateRef, terrain }: { gameStateRef: React.Muta
     const im = new THREE.InstancedMesh(geometry, material, CAPACITY);
     im.geometry.setAttribute('aBirth', attrs.birth); im.geometry.setAttribute('aKind', attrs.kind);
     im.geometry.setAttribute('aOdo', attrs.odo); im.geometry.setAttribute('aLen', attrs.len);
-    // Unused slots sit far below the map until a track takes them.
-    const hidden = new THREE.Matrix4().makeTranslation(0, -1e4, 0);
-    for (let i = 0; i < CAPACITY; i++) im.setMatrixAt(i, hidden);
+    im.count = 0;
     im.frustumCulled = false; im.raycast = () => null; im.renderOrder = 1;
     return im;
   }, [geometry, material, attrs]);
@@ -86,12 +84,7 @@ export function TrackMarks({ gameStateRef, terrain }: { gameStateRef: React.Muta
     const game = gameStateRef.current, now = game.time, st = state.current;
     if (st.game !== game) {
       // A new battle: clear the last one's tracks.
-      if (st.game) {
-        attrs.birth.array.fill(-1e9); attrs.birth.needsUpdate = true;
-        const hidden = new THREE.Matrix4().makeTranslation(0, -1e4, 0);
-        for (let i = 0; i < CAPACITY; i++) mesh.setMatrixAt(i, hidden);
-        mesh.instanceMatrix.needsUpdate = true;
-      }
+      mesh.count = 0;
       st.game = game; st.last.clear(); st.next = 0; st.time = NaN;
     }
     const dt = Number.isFinite(st.time) ? Math.max(0, now - st.time) : 0;
@@ -128,6 +121,7 @@ export function TrackMarks({ gameStateRef, terrain }: { gameStateRef: React.Muta
       st.last.set(u.id, { x, z, odo: last.odo + d });
     }
     if (count) {
+      mesh.count = Math.min(CAPACITY, mesh.count + count);
       // Send only the slots written this frame (in one or two runs round the ring).
       const runs = first + count <= CAPACITY ? [[first, count]] : [[first, CAPACITY - first], [0, first + count - CAPACITY]];
       for (const [start, n] of runs) {

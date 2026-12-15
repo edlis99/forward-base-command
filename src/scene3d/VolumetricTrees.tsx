@@ -157,10 +157,10 @@ function LoadedForest({ pine, broadleaf, highQuality }: {
     checkTimer.current = 0;
     const selected: Array<{ key: string; distance: number }> = [];
     const { x, z } = viewFocus(camera, focus.current);
-    if (camera.position.y < (highQuality ? 95 : 55)) {
+    if (camera.position.y - (camera.userData.focusY ?? 0) < (highQuality ? 18 : 12)) {
       speciesOrder.forEach(species => groups[species].forEach(({ tree, key }) => {
         const distance = Math.hypot(tree.x - x, tree.z - z);
-        if (distance < (highQuality ? 24 : 16))
+        if (distance < (highQuality ? 13 : 9))
           selected.push({ key, distance });
       }));
     }
@@ -168,7 +168,7 @@ function LoadedForest({ pine, broadleaf, highQuality }: {
     // this, so generous limits multiplied into hundreds of heavy trees.
     const nearest = selected.sort((a, b) => a.distance - b.distance).slice(0, highQuality ? 24 : 10);
     const next = nearest.map(item => item.key).sort();
-    const imported = highQuality ? nearest.filter(item => pineKeys.has(item.key)).slice(0, 6).map(item => item.key).sort() : [];
+    const imported = highQuality ? nearest.filter(item => item.distance < 7 && pineKeys.has(item.key)).slice(0, 4).map(item => item.key).sort() : [];
     const signature = next.join('/') + '|' + imported.join('/');
     if (signature !== lastKeys.current) { lastKeys.current = signature; setNearKeys(next); setImportKeys(imported); }
   });
