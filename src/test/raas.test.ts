@@ -173,7 +173,9 @@ describe('RAAS default start and reveal', () => {
     expect(obj(m, 1).owner).toBe('player');
   });
   it('reveals objectives as a side advances, separately for each side', () => {
-    const m = bare({ startOwned: false, progressiveReveal: true }); reserves(m); run(m, 0.1);
+    const m = bare({ startOwned: false, progressiveReveal: true });
+    expect(m.state.capturePoints.map(c => c.id)).toEqual(['o0']); // already safe on the first rendered frame
+    reserves(m); run(m, 0.1);
     expect(knownTo(m.state.raas!, 'player')).toEqual([true, false, false, false, false]);
     expect(knownTo(m.state.raas!, 'enemy')).toEqual([false, false, false, false, true]);
     expect(m.state.capturePoints.map(c => c.id)).toEqual(['o0']);

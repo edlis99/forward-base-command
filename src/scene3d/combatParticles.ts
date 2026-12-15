@@ -135,7 +135,7 @@ export class ParticlePool {
       let size = p.size0 + (p.size1 - p.size0) * (1 - Math.pow(1 - u, p.ease));
       if (!p.fixed) size *= Math.max(1, Math.min(3.5, Math.hypot(p.x - cam.x, p.y - cam.y, p.z - cam.z) / 45));
       const y = Math.max(p.y, p.gy + (p.flat ? p.lift : p.lift * size));
-      const alpha = p.a * smooth(0, Math.max(1e-3, p.fadeIn), u) * (1 - smooth(p.fadeOut, 1, u));
+      const alpha = p.a * (p.fadeIn > 0 ? smooth(0, p.fadeIn, u) : 1) * (1 - smooth(p.fadeOut, 1, u));
       const j = count * 3, d = count * 4;
       out.pos[j] = p.x; out.pos[j + 1] = y; out.pos[j + 2] = p.z;
       out.data[d] = size; out.data[d + 1] = p.rot; out.data[d + 2] = p.tex; out.data[d + 3] = p.flat ? 1 : 0;
@@ -157,6 +157,17 @@ const SOOT0: Rgb = [.1, .09, .085], SOOT1: Rgb = [.4, .38, .35];
 const GUNSMOKE0: Rgb = [.82, .79, .74], GUNSMOKE1: Rgb = [.66, .64, .6];
 const DUST0: Rgb = [.74, .64, .48], DUST1: Rgb = [.66, .59, .48];
 const HOT0: Rgb = [1.5, 1.15, .6], HOT1: Rgb = [.8, .24, .06];
+
+/** One alternating puff per length of track, with stronger lift on gravel. */
+export function vehicleDust(pool: ParticlePool, r: Rnd, x: number, z: number, loose: boolean) {
+  pool.spawn({
+    layer: 'smoke', tex: pick(TEX.smoke, r), x, y: pool.ground(x,z) + .04, z,
+    vx: range(r, -.07, .07), vz: range(r, -.07, .07), vy: .09, drag: .6, wind: .65,
+    life: loose ? 1.65 : 1.1, size0: .09, size1: loose ? .5 : .31, lift: .24,
+    a: loose ? .34 : .2, c0: DUST0, c1: DUST1, fadeIn: .09, fadeOut: .27,
+    rot: r() * TAU, spin: range(r, -.42, .42),
+  });
+}
 
 export interface Shot {
   /** The muzzle (cells) and the unit direction of fire on the ground plane. */

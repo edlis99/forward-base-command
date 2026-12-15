@@ -1,3 +1,4 @@
+import { createBattleAudio } from './battleAudio';
 import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { useFrame, useThree } from '@react-three/fiber';
@@ -124,85 +125,32 @@ export function Birds({ gameStateRef }: { gameStateRef: React.MutableRefObject<G
   return <instancedMesh ref={ref} args={[geometry, material, flocks.length * BIRDS_PER]} frustumCulled={false} raycast={() => null} />;
 }
 
-// ---------------- sound ----------------
-/**
- * Wind is generated live (no files). Gunfire is synthesised from noise and
- * fades with distance from the camera. Optional recordings are used when
- * present: public/assets/sound/birds.mp3, dogs.mp3 (played now and then,
- * quietly). Starts on the first click or key press (browser rule). M mutes.
- */
+/** Create the audio graph on a user gesture, only once for this battle. */
 export function AmbientSound({ gameStateRef }: { gameStateRef: React.MutableRefObject<GameState> }) {
   const { camera } = useThree();
-  const audio = useRef<{ ctx: AudioContext; master: GainNode; wind: GainNode; noise: AudioBuffer; samples: Record<string, AudioBuffer> } | null>(null);
-  const seen = useRef(new WeakSet<object>());
-  const nextSample = useRef(15);
-  const lastShots = useRef<number[]>([]);
+  const audio = useRef<ReturnType<typeof createBattleAudio> | null>(null);
   const focus = useRef({ x: 0, z: 0 });
   useEffect(() => {
-    let muted = false;
-    const start = async () => {
-      if (audio.current) { await audio.current.ctx.resume(); return; }
-      const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (!Ctx) return;
-      const ctx = new Ctx();
-      const master = ctx.createGain(); master.gain.value = muted ? 0 : .8; master.connect(ctx.destination);
-      const noise = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
-      const data = noise.getChannelData(0); for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
-      // wind: looping noise through a low band-pass, with slow gusts
-      const src = ctx.createBufferSource(); src.buffer = noise; src.loop = true;
-      const band = ctx.createBiquadFilter(); band.type = 'bandpass'; band.frequency.value = 420; band.Q.value = .6;
-      const low = ctx.createBiquadFilter(); low.type = 'lowpass'; low.frequency.value = 900;
-      const wind = ctx.createGain(); wind.gain.value = .05;
-      src.connect(band); band.connect(low); low.connect(wind); wind.connect(master); src.start();
-      const samples: Record<string, AudioBuffer> = {};
-      for (const name of ['birds', 'dogs']) {
-        fetch(`${import.meta.env.BASE_URL}assets/sound/${name}.mp3`).then(r => (r.ok ? r.arrayBuffer() : Promise.reject()))
-          .then(b => ctx.decodeAudioData(b)).then(buf => { samples[name] = buf; }).catch(() => { /* optional file */ });
+    let ctx: AudioContext | undefined;
+    const start = () => {
+      if (!ctx && window.AudioContext) {
+        ctx = new AudioContext();
+        audio.current = createBattleAudio(ctx);
       }
-      audio.current = { ctx, master, wind, noise, samples };
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key.toLowerCase() === 'm' && audio.current) { muted = !muted; audio.current.master.gain.value = muted ? 0 : .8; }
-      start();
+      if (ctx?.state === 'suspended') void ctx.resume().catch(() => undefined);
     };
     window.addEventListener('pointerdown', start);
-    window.addEventListener('keydown', onKey);
-    return () => { window.removeEventListener('pointerdown', start); window.removeEventListener('keydown', onKey); audio.current?.ctx.close(); audio.current = null; };
+    window.addEventListener('keydown', start);
+    return () => {
+      window.removeEventListener('pointerdown', start);
+      window.removeEventListener('keydown', start);
+      audio.current?.dispose();
+      audio.current = null;
+    };
   }, []);
   useFrame(() => {
-    const a = audio.current;
-    if (!a || a.ctx.state !== 'running') return;
-    const now = a.ctx.currentTime, state = gameStateRef.current;
-    // gusts: wander the wind level, louder when the camera is high
-    const height = Math.min(1, camera.position.y / 200);
-    a.wind.gain.setTargetAtTime(.03 + .05 * height + .03 * (Math.sin(now * .23) * .5 + .5) * (Math.sin(now * .07) * .5 + .5), now, .8);
-    // gunfire
-    const { x: camX, z: camZ } = viewFocus(camera, focus.current);
-    lastShots.current = lastShots.current.filter(t => now - t < 1);
-    for (const p of state.projectiles) {
-      if (seen.current.has(p)) continue;
-      seen.current.add(p);
-      if (lastShots.current.length > 14) continue;
-      const d = Math.hypot(p.from.x / CELL_SIZE - camX, p.from.y / CELL_SIZE - camZ);
-      const vol = .5 / (1 + d * d / 900);
-      if (vol < .01) continue;
-      lastShots.current.push(now);
-      const s = a.ctx.createBufferSource(); s.buffer = a.noise; s.playbackRate.value = .8 + Math.random() * .4;
-      const f = a.ctx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = d > 40 ? 500 : 1400; f.Q.value = .9;
-      const g = a.ctx.createGain();
-      const when = now + Math.min(.4, d / 340); // sound arrives a little after the flash
-      g.gain.setValueAtTime(0, when); g.gain.linearRampToValueAtTime(vol, when + .004); g.gain.exponentialRampToValueAtTime(.0005, when + .22 + d / 300);
-      s.connect(f); f.connect(g); g.connect(a.master); s.start(when, Math.random()); s.stop(when + .6);
-    }
-    // occasional birdsong or dogs, if those files exist
-    if (now > nextSample.current) {
-      nextSample.current = now + 20 + Math.random() * 40;
-      const names = Object.keys(a.samples);
-      if (names.length) {
-        const s = a.ctx.createBufferSource(); s.buffer = a.samples[names[Math.floor(Math.random() * names.length)]];
-        const g = a.ctx.createGain(); g.gain.value = .18; s.connect(g); g.connect(a.master); s.start();
-      }
-    }
+    const right = camera.matrixWorld.elements;
+    audio.current?.update(gameStateRef.current, viewFocus(camera, focus.current), right[0], right[2], camera.position.y);
   });
   return null;
 }

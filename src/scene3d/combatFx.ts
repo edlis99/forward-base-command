@@ -1,6 +1,6 @@
 import { CELL_SIZE } from '../game/constants';
-import type { Explosion, GameState, Projectile, UnitType, Wreckage } from '../game/types';
-import { ParticlePool, ParticleBuffers, GroundAt, Layer, WRECK_SMOKE, WreckFire, blast, burnWreck, impact, muzzleFlash } from './combatParticles';
+import type { Unit, Explosion, GameState, Projectile, UnitType, Wreckage } from '../game/types';
+import { ParticlePool, ParticleBuffers, GroundAt, Layer, WRECK_SMOKE, WreckFire, blast, burnWreck, impact, muzzleFlash, vehicleDust } from './combatParticles';
 
 /**
  * Turns the game's battle state into effects. Each shot fired, each shell landing, each unit destroyed and each
@@ -48,6 +48,7 @@ export class FxDirector {
   private rnd: () => number;
   private state: GameState | null = null;
   private frame = 0;
+  private tracks = new WeakMap<Unit, { x: number; z: number; side: number }>();
   private shots = new Map<Projectile, { arrived: boolean; stamp: number }>();
   private blasts = new WeakSet<Explosion>();
   private wrecks = new Map<Wreckage, WreckFire & { stamp: number }>();
@@ -61,12 +62,15 @@ export class FxDirector {
   setGround(ground: GroundAt) { this.pool.ground = ground; }
 
   /** Notices what is new in the battle this frame and moves the particles on by `step` game seconds (0 while paused). */
-  sync(state: GameState, step: number) {
+  sync(state: GameState, step: number, inView?: (x: number, z: number) => boolean) {
     if (state !== this.state) {
       // A new battle: nothing of the old one carries over.
-      this.state = state; this.shots.clear(); this.wrecks.clear(); this.blasts = new WeakSet(); this.pool.clear();
+      this.state = state; this.tracks = new WeakMap(); this.shots.clear(); this.wrecks.clear(); this.blasts = new WeakSet(); this.pool.clear();
     }
     const frame = ++this.frame, pool = this.pool, rnd = this.rnd;
+    // Age existing particles before spawning. A 60 ms flash must survive its first frame, even at 12 FPS.
+    pool.update(step);
+    if (step > 0) this.dust(state, inView);
 
     for (const p of state.projectiles) {
       let rec = this.shots.get(p);
@@ -97,7 +101,29 @@ export class FxDirector {
     }
     for (const [w, em] of this.wrecks) if (em.stamp !== frame) this.wrecks.delete(w);
 
-    pool.update(step);
+  }
+
+  private dust(state: GameState, inView?: (x: number, z: number) => boolean) {
+    for (const u of state.units) {
+      if (u.type !== 'tank' && u.type !== 'apc') continue;
+      const x = u.pos.x / S, z = u.pos.y / S;
+      if (!u.alive || u.insideOf || (u.team === 'enemy' && !u.spottedByEnemy) || (inView && !inView(x, z))) {
+        this.tracks.delete(u);
+        continue;
+      }
+      const last = this.tracks.get(u);
+      if (!last) { this.tracks.set(u, {x, z, side: 1}); continue; }
+      const dx = x - last.x, dz = z - last.z, d = Math.hypot(dx, dz);
+      if (d < .105) continue;
+      last.x = x; last.z = z;
+      if (d > .7 || this.pool.count > this.pool.capacity * .67) continue;
+      const cell = state.terrain?.[Math.floor(z)]?.[Math.floor(x)];
+      if (!cell || cell.bridge || !['gravel', 'open', 'tall_grass', 'rubble'].includes(cell.type)) continue;
+      last.side *= -1;
+      const px = x - (dx * .28 + dz * last.side * .1) / d;
+      const pz = z - (dz * .28 - dx * last.side * .1) / d;
+      vehicleDust(this.pool, this.rnd, px, pz, cell.type === 'gravel' || cell.type === 'rubble');
+    }
   }
 
   /**

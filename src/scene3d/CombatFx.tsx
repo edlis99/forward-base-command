@@ -2,6 +2,7 @@ import { useEffect, useMemo } from 'react';
 import * as THREE from 'three';
 import { useFrame, useThree } from '@react-three/fiber';
 import type { GameState } from '../game/types';
+import { visibleGround } from './visibleGround';
 import { animStep } from './animationClock';
 import { ATLAS_H, ATLAS_W, COLS, ROWS, buildAtlas } from './fxAtlas';
 import { makeTracerBuffers } from './combatFx';
@@ -160,7 +161,7 @@ export function EffectsLayer({ gameStateRef }: { gameStateRef: React.MutableRefO
   useEffect(() => () => rig.dispose(), [rig]);
   useFrame((_, dt) => {
     const state = gameStateRef.current;
-    fxDirector.sync(state, animStep(dt));
+    fxDirector.sync(state, animStep(dt), (x, z) => visibleGround.contains(x, z));
     rig.update(state, camera.position);
   });
   return <primitive object={rig.group} />;

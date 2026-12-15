@@ -18,6 +18,7 @@ import { RoadFurniture } from './RoadFurniture';
 import { Roadside } from './Roadside';
 import { MAP_SECTIONS, MapSection } from './mapSections';
 import { meshHeight } from './groundCover';
+import { forcePanelHeight } from '../components/forceLayout';
 import { CampaignMap } from '../components/CampaignMap';
 import { cameraView } from './cameraView';
 import { visibleGround } from './visibleGround';
@@ -34,7 +35,7 @@ import { RealisticVegetation } from './RealisticVegetation';
 import { refitInstances } from './instanceBounds';
 import { foliageMaterial } from './foliageMaterial';
 import { BUSH_FAR, BUSH_NEAR } from './bushGeometry';
-import { useCloseMode } from './viewLod';
+import { useCloseMode, getPixelsPerCell } from './viewLod';
 import { ViewLodDriver } from './ViewLodDriver';
 import { DistForest } from './DistForest';
 import { QualityGovernor } from './QualityGovernor';
@@ -42,6 +43,7 @@ import StartupGate from './StartupGate';
 import { QUALITY_LEVELS } from './qualityGovernor';
 import { hedgerowBushes } from './hedgerowBushes';
 import { getTerrainAt } from '../game/terrain';
+import { CommandMarkersLayer } from './CommandMarkers';
 import { EffectsLayer } from './CombatFx';
 import { factionFor } from '../game/factions';
 import { FactionUnitModel, TacticalModel } from './FactionModels';
@@ -72,11 +74,6 @@ const TERRAIN_HEIGHT: Record<string, number> = {
   water: -0.18, wall: 1.3, trench: -0.35, rubble: 0.22,
   sandbag: 0.55, mud: 0, crater: -0.4, hedgerow: 1.0,
   tall_grass: 0.18, gravel: 0.02,
-};
-
-const MARKER_COLOR: Record<string, string> = {
-  move: '#7ec0ff', attack: '#ff6a4a', capture: '#f0d04a',
-  board: '#7adc7a', hold: '#e8e8e8', attack_move: '#ffb070',
 };
 
 interface SceneProps {
@@ -478,10 +475,15 @@ function drapeRing(ring: THREE.Mesh, cx: number, cz: number, baseY: number, faci
     ring.userData.flat = flat;
   }
   const k = ring.scale.x, c = Math.cos(-facing), sn = Math.sin(-facing);
+  // Cap the line width on close views. The outer edge stays clear of the model.
+  const { innerRadius, outerRadius } = (ring.geometry as THREE.RingGeometry).parameters;
+  const innerScale = Math.max(1, (outerRadius - 2.4 / Math.max(1, getPixelsPerCell() * k)) / innerRadius);
   for (let i = 0; i < pos.count; i++) {
     // In the group: x across, the ring's y is the group's -z; then turned by the facing.
-    const ox = flat[i * 2] * k, oz = -flat[i * 2 + 1] * k;
-    pos.setZ(i, (ground(cx + ox * c + oz * sn, cz - ox * sn + oz * c) - baseY) / k);
+    const factor = i < pos.count / 2 ? innerScale : 1;
+    const x = flat[i * 2] * factor, y = flat[i * 2 + 1] * factor;
+    const ox = x * k, oz = -y * k;
+    pos.setXYZ(i, x, y, (ground(cx + ox * c + oz * sn, cz - ox * sn + oz * c) - baseY) / k);
   }
   pos.needsUpdate = true;
 }
@@ -802,95 +804,6 @@ function HealthBar({ u }: { u: Unit }) {
   );
 }
 
-// ---------- Command markers + formation preview ----------
-function CommandMarkersLayer({ gameStateRef }: { gameStateRef: React.MutableRefObject<GameState> }) {
-  const groupRef = useRef<THREE.Group>(null);
-  useFrame(() => {
-    const state = gameStateRef.current;
-    if (!groupRef.current) return;
-    // These preview meshes are temporary and owned by this layer.
-    for (const child of groupRef.current.children) {
-      if (child instanceof THREE.Mesh || child instanceof THREE.Line) {
-        child.geometry.dispose();
-        for (const material of Array.isArray(child.material) ? child.material : [child.material]) material.dispose();
-      }
-    }
-    groupRef.current.clear();
-    for (const m of state.commandMarkers) {
-      const t = 1 - m.timer / m.max; // 0 → 1
-      const r = 0.6 + t * 1.0;
-      const op = (1 - t) * 0.95;
-      const color = MARKER_COLOR[m.type] ?? '#ffffff';
-      const ring = new THREE.Mesh(
-        new THREE.RingGeometry(Math.max(0.05, r - 0.12), r, 32),
-        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: op, side: THREE.DoubleSide, depthWrite: false }),
-      );
-      ring.rotation.x = -Math.PI / 2;
-      const gM = surfaceY(m.pos.x / S, m.pos.y / S);
-      ring.position.set(m.pos.x / S, gM + 0.06, m.pos.y / S);
-      groupRef.current.add(ring);
-      // center dot
-      const dot = new THREE.Mesh(
-        new THREE.CircleGeometry(0.12, 16),
-        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: op * 0.8, depthWrite: false }),
-      );
-      dot.rotation.x = -Math.PI / 2;
-      dot.position.set(m.pos.x / S, gM + 0.07, m.pos.y / S);
-      groupRef.current.add(dot);
-    }
-    // formation placement preview: per-squad coloured silhouettes + front arrow
-    const prev = state.commandPreview;
-    if (prev) {
-      const SQUAD_COLORS = ['#7ec0ff', '#8ef0c0', '#ffd98e', '#e59bff', '#9fe8ff'];
-      for (const slot of prev.slots) {
-        const p = slot.pos;
-        const col = SQUAD_COLORS[slot.squad % SQUAD_COLORS.length];
-        const gY = surfaceY(p.x / S, p.y / S) + 0.06;
-        // silhouette: infantry = small circle, vehicles = oriented rectangle
-        let mesh: THREE.Mesh;
-        if (slot.type === 'infantry') {
-          mesh = new THREE.Mesh(
-            new THREE.RingGeometry(0.16, 0.23, 20),
-            new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.7, side: THREE.DoubleSide, depthWrite: false }),
-          );
-        } else {
-          const w = slot.type === 'tank' ? .65 : .55;
-          const l = slot.type === 'helicopter' ? 1.2 : w * 1.7;
-          mesh = new THREE.Mesh(
-            new THREE.PlaneGeometry(w, l),
-            new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.4, side: THREE.DoubleSide, depthWrite: false }),
-          );
-        }
-        mesh.rotation.x = -Math.PI / 2;
-        mesh.rotation.z = -prev.facing + Math.PI / 2;
-        mesh.position.set(p.x / S, gY, p.y / S);
-        groupRef.current.add(mesh);
-      }
-      // front arrow showing arrival facing
-      const dx = Math.cos(prev.facing), dz = Math.sin(prev.facing);
-      const cx = prev.dest.x / S, cz = prev.dest.y / S;
-      const tipX = cx + dx * 4.2, tipZ = cz + dz * 4.2;
-      const line = new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints([
-          new THREE.Vector3(cx, surfaceY(cx, cz) + 0.2, cz),
-          new THREE.Vector3(tipX, surfaceY(tipX, tipZ) + 0.2, tipZ),
-        ]),
-        new THREE.LineBasicMaterial({ color: '#cfe8ff', transparent: true, opacity: 0.85 }),
-      );
-      groupRef.current.add(line);
-      const head = new THREE.Mesh(
-        new THREE.ConeGeometry(0.4, 1.0, 12),
-        new THREE.MeshBasicMaterial({ color: '#cfe8ff', transparent: true, opacity: 0.85, depthWrite: false }),
-      );
-      head.position.set(tipX, surfaceY(tipX, tipZ) + 0.3, tipZ);
-      head.rotation.z = -Math.PI / 2;
-      head.rotation.y = -prev.facing;
-      groupRef.current.add(head);
-    }
-  });
-  return <group ref={groupRef} />;
-}
-
 // ---------- Terrain debug overlay (cover / concealment / tactical) ----------
 function TerrainDebugLayer({ gameStateRef }: { gameStateRef: React.MutableRefObject<GameState> }) {
   const ref = useRef<THREE.InstancedMesh>(null);
@@ -943,24 +856,27 @@ function TerrainDebugLayer({ gameStateRef }: { gameStateRef: React.MutableRefObj
 }
 
 // ---------- Capture points ----------
-function CapturePoints({ gameStateRef }: { gameStateRef: React.MutableRefObject<GameState> }) {
-  const groupRef = useRef<THREE.Group>(null);
-  useFrame(() => {
-    const state = gameStateRef.current;
-    if (!groupRef.current) return;
-    groupRef.current.clear();
-    for (const cp of state.capturePoints) {
-      const ringColor = cp.owner === 'player' ? 0x4a90d9 : cp.owner === 'enemy' ? 0xd94a4a : 0xcccccc;
-      const ring = new THREE.Mesh(
-        new THREE.RingGeometry(cp.radius / S - 0.1, cp.radius / S, 32),
-        new THREE.MeshBasicMaterial({ color: ringColor, transparent: true, opacity: 0.6, side: THREE.DoubleSide })
-      );
-      ring.rotation.x = -Math.PI / 2;
-      ring.position.set(cp.pos.x / S, surfaceY(cp.pos.x / S, cp.pos.y / S) + 0.12, cp.pos.y / S);
-      groupRef.current.add(ring);
+function CaptureRing({ point, terrain }: { point: GameState['capturePoints'][number]; terrain: TerrainCell[][] }) {
+  const x = point.pos.x / S, z = point.pos.y / S, radius = point.radius / S;
+  // A fixed zone needs one terrain fit. Ownership only changes the colour.
+  const ring = useMemo(() => {
+    const geometry = new THREE.RingGeometry(Math.max(.01, radius - .105), radius, 128).rotateX(-Math.PI / 2);
+    const pos = geometry.getAttribute('position');
+    for (let i = 0; i < pos.count; i++) {
+      const px = x + pos.getX(i), pz = z + pos.getZ(i);
+      pos.setY(i, Math.max(meshHeight(terrain, px, pz), surfaceY(px, pz)) + .045);
     }
-  });
-  return <group ref={groupRef} />;
+    return geometry;
+  }, [x, z, radius, terrain]);
+  useEffect(() => () => ring.dispose(), [ring]);
+  const color = point.owner === 'player' ? '#87d7fa' : point.owner === 'enemy' ? '#ff9b80' : '#f5cb79';
+  return <mesh position={[x, 0, z]} geometry={ring} raycast={() => null}>
+    <meshBasicMaterial color={color} transparent opacity={.8} side={THREE.DoubleSide} depthWrite={false} />
+  </mesh>;
+}
+function CapturePoints({ gameStateRef }: { gameStateRef: React.MutableRefObject<GameState> }) {
+  const state = gameStateRef.current;
+  return <>{state.capturePoints.map(point => <CaptureRing key={point.id} point={point} terrain={state.terrain} />)}</>;
 }
 
 // ---------- RAAS radios and spawn points ----------
@@ -1037,17 +953,20 @@ function PathsLayer({ gameStateRef }: { gameStateRef: React.MutableRefObject<Gam
     const state = gameStateRef.current;
     const positions = position.array;
     let count = 0;
-    const push = (a: { x: number; y: number }, b: { x: number; y: number }) => {
+    const push = (a: { x: number; y: number }, b: { x: number; y: number }, clearance = 0) => {
       if (count + 2 > position.count) return;
       const i = count * 3;
-      positions[i] = a.x / S; positions[i + 1] = surfaceY(a.x / S, a.y / S) + 0.25; positions[i + 2] = a.y / S;
-      positions[i + 3] = b.x / S; positions[i + 4] = surfaceY(b.x / S, b.y / S) + 0.25; positions[i + 5] = b.y / S;
+      const fraction = clearance ? clearance / Math.hypot(b.x - a.x, b.y - a.y) : 0;
+      if (fraction >= 1) return;
+      const ax = (a.x + (b.x - a.x) * fraction) / S, az = (a.y + (b.y - a.y) * fraction) / S;
+      positions[i] = ax; positions[i + 1] = surfaceY(ax, az) + .06; positions[i + 2] = az;
+      positions[i + 3] = b.x / S; positions[i + 4] = surfaceY(b.x / S, b.y / S) + .06; positions[i + 5] = b.y / S;
       count += 2;
     };
     for (const u of state.units) {
       if (!u.alive || !u.selected || u.team !== 'player') continue;
       let prev: { x: number; y: number } = drawPose(u);
-      if (u.targetPos) { push(prev, u.targetPos); prev = u.targetPos; }
+      if (u.targetPos) { push(prev, u.targetPos, S * (u.type === 'infantry' ? .16 : .44)); prev = u.targetPos; }
       for (const wp of u.path) { push(prev, wp); prev = wp; }
       for (const wp of u.waypoints) { push(prev, wp); prev = wp; }
     }
@@ -1129,7 +1048,7 @@ function MovementDebugLayer({ gameStateRef }: { gameStateRef: React.MutableRefOb
 /** Same projected anchor for clicking, hover, box selection and the readable unit badge. */
 function screenUnit(unit: Unit, camera: THREE.Camera, width: number, height: number, v: THREE.Vector3) {
   const pose = drawPose(unit);
-  v.set(pose.x / S, surfaceY(pose.x / S, pose.y / S) + (unit.type === 'helicopter' ? 1.5 : .2), pose.y / S).project(camera);
+  v.set(pose.x / S, surfaceY(pose.x / S, pose.y / S) + (unit.type === 'helicopter' ? 1.5 : unit.type === 'infantry' ? .19 : .37), pose.y / S).project(camera);
   return { x: (v.x * .5 + .5) * width, y: (-v.y * .5 + .5) * height - 12,
     visible: v.z >= -1 && v.z <= 1 && Math.abs(v.x) <= 1 && Math.abs(v.y) <= 1 };
 }
@@ -1156,7 +1075,7 @@ function pickScreenUnit(state: GameState, camera: THREE.Camera, width: number, h
   }
   return best;
 }
-function UnitBadgePositions({ gameStateRef, elements }: { gameStateRef: React.MutableRefObject<GameState>; elements: React.MutableRefObject<Map<string, HTMLButtonElement>> }) {
+function UnitBadgePositions({ gameStateRef, elements, inset }: { inset: number; gameStateRef: React.MutableRefObject<GameState>; elements: React.MutableRefObject<Map<string, HTMLButtonElement>> }) {
   const { camera, size } = useThree();
   const v = useMemo(() => new THREE.Vector3(), []);
   useFrame(() => {
@@ -1165,7 +1084,7 @@ function UnitBadgePositions({ gameStateRef, elements }: { gameStateRef: React.Mu
       const el = elements.current.get(unit.id);
       if (!el) continue;
       const p = screenUnit(unit, camera, size.width, size.height, v);
-      const show = controllable(unit) && p.visible && p.y > 38 && p.y < size.height - 212;
+      const show = controllable(unit) && p.visible && p.y > 48 && p.y < size.height - inset;
       el.style.display = show ? 'flex' : 'none';
       if (!show) continue;
       el.style.transform = `translate(${p.x - 12}px, ${p.y - 8}px)`;
@@ -1466,8 +1385,8 @@ const MIN_ZOOM = 1.6, MAX_ZOOM = 400;
 /** Screen corners for the minimap's view outline: [x in NDC, top edge?], clockwise from the top left. */
 const VIEW_CORNERS: [number, boolean][] = [[-1, true], [1, true], [1, false], [-1, false]];
 
-function CameraRig({ inputRef, gameStateRef }: { inputRef: React.MutableRefObject<InputState>; gameStateRef: React.MutableRefObject<GameState> }) {
-  const { camera, scene, size } = useThree();
+function CameraRig({ inputRef, gameStateRef, inset }: { inset: number; inputRef: React.MutableRefObject<InputState>; gameStateRef: React.MutableRefObject<GameState> }) {
+  const { camera, scene, size, gl } = useThree();
   const players = gameStateRef.current.units.filter(u => u.team === 'player' && u.alive);
   const targetRef = useRef({ x: players.reduce((n, u) => n + u.pos.x / S, 0) / (players.length || 1), z: players.reduce((n, u) => n + u.pos.y / S, 0) / (players.length || 1) });
   // The wheel sets where the zoom is going; the camera glides there.
@@ -1478,7 +1397,7 @@ function CameraRig({ inputRef, gameStateRef }: { inputRef: React.MutableRefObjec
   const yawRef = useRef(0);
   useEffect(() => {
     const onWheel = (e: WheelEvent) => {
-      if (!(e.target instanceof HTMLCanvasElement)) return;
+      if (e.target !== gl.domElement && !(e.target instanceof Element && e.target.closest('[data-unit-badge]'))) return;
       // Proportional zoom: every notch (100) is the same 16% of the distance,
       // fine close up and quick far out; a trackpad's small steps glide.
       const factor = Math.exp(Math.max(-300, Math.min(300, e.deltaY)) * .0015);
@@ -1487,7 +1406,15 @@ function CameraRig({ inputRef, gameStateRef }: { inputRef: React.MutableRefObjec
       if (next < zoomTo.current) {
         // The ground point under the cursor: a ray from the camera through it
         // onto the ground level of the view (right after a pan as well).
-        const rect = e.target.getBoundingClientRect();
+        const badge = e.target instanceof Element ? e.target.closest<HTMLElement>('[data-unit-badge]') : null;
+        const unit = badge && gameStateRef.current.units.find(u => u.id === badge.dataset.unitBadge);
+        if (unit) {
+          const pose = drawPose(unit);
+          anchorRef.current = { x: pose.x / S, z: pose.y / S };
+          zoomTo.current = next;
+          return;
+        }
+        const rect = gl.domElement.getBoundingClientRect();
         ndc.set((e.clientX - rect.left) / rect.width * 2 - 1, -(e.clientY - rect.top) / rect.height * 2 + 1);
         raycaster.setFromCamera(ndc, camera);
         const { origin, direction } = raycaster.ray, level = surfaceY(targetRef.current.x, targetRef.current.z);
@@ -1498,7 +1425,7 @@ function CameraRig({ inputRef, gameStateRef }: { inputRef: React.MutableRefObjec
     };
     window.addEventListener('wheel', onWheel);
     return () => window.removeEventListener('wheel', onWheel);
-  }, [camera, raycaster, ndc]);
+  }, [camera, raycaster, ndc, gl, gameStateRef]);
   useFrame((_, dt) => {
     const keys = inputRef.current.keys;
     const focus = inputRef.current.cameraFocus;
@@ -1550,7 +1477,7 @@ function CameraRig({ inputRef, gameStateRef }: { inputRef: React.MutableRefObjec
     // corners of the part of the screen the HUD leaves open.
     camera.updateMatrixWorld();
     visibleGround.fit(camera);
-    const top = 1 - 2 * Math.min(42, size.height / 2) / size.height, bottom = 1 - 2 * Math.max(42, size.height - 212) / size.height;
+    const top = 1 - 2 * Math.min(44, size.height / 2) / size.height, bottom = 1 - 2 * Math.max(44, size.height - inset) / size.height;
     cameraView.corners = VIEW_CORNERS.map(([nx, edge]) => {
       ndc.set(nx, edge ? top : bottom);
       raycaster.setFromCamera(ndc, camera);
@@ -1655,7 +1582,7 @@ function TerrainReadout({ gameStateRef, inputRef }: Pick<SceneProps, 'gameStateR
     }, 150);
     return () => window.clearInterval(timer);
   }, [gameStateRef, inputRef]);
-  return info ? <div className="absolute bottom-[216px] left-1/2 -translate-x-1/2 pointer-events-none font-mono text-[11px] px-3 py-2 rounded border border-[#82936b] bg-[#132019ed] text-[#deebc8]">{info}</div> : null;
+  return info ? <div style={{bottom: 'calc(var(--hud-bottom) + 10px)'}} className="absolute left-1/2 -translate-x-1/2 pointer-events-none font-mono text-[11px] px-3 py-2 rounded border border-[#82936b] bg-[#132019ed] text-[#deebc8]">{info}</div> : null;
 }
 
 // ---------- Scene root ----------
@@ -1670,6 +1597,8 @@ const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, input
   // The render loop starts once the shaders are built (StartupGate.tsx), behind the game's loading screen.
   const [started, setStarted] = useState(false);
   const level = QUALITY_LEVELS[quality];
+  const detailedWorld = highQuality && level.post;
+  const inset = forcePanelHeight(gameStateRef.current) + 8;
   const mapSize = highQuality ? level.shadowMap : 2048;
   const unitBadges = useRef(new Map<string, HTMLButtonElement>());
   const settlementLabels = useRef(new Map<string, HTMLDivElement>());
@@ -1679,7 +1608,7 @@ const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, input
       <Canvas
         shadows="soft"
         frameloop={started ? 'always' : 'never'}
-        dpr={highQuality ? [1, 1.5] : [1, 1]}
+        dpr={highQuality ? [1, level.dpr] : [1, 1]}
         camera={{ position: [W / 2, 35, H / 2 + 20], fov: 50, far: 4500 }}
         onContextMenu={(e) => e.preventDefault()}
         // An opaque canvas (alpha: false): the sky is drawn in the scene, so nothing behind the canvas
@@ -1705,15 +1634,15 @@ const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, input
         <directionalLight position={[-50, 40, -35]} intensity={0.25} color="#9fb6c8" />
 
         <BattleDriver gameStateRef={gameStateRef} inputRef={inputRef} running={running} />
-        <UnitBadgePositions gameStateRef={gameStateRef} elements={unitBadges} />
+        <UnitBadgePositions inset={inset} gameStateRef={gameStateRef} elements={unitBadges} />
         <SettlementLabelPositions elements={settlementLabels} />
-        <CameraRig inputRef={inputRef} gameStateRef={gameStateRef} />
+        <CameraRig inset={inset} inputRef={inputRef} gameStateRef={gameStateRef} />
         <ViewLodDriver />
         <OuterGround terrain={terrain} regional={gameStateRef.current.mission.mapLayout === 'leipalingis_region'} />
         <DistantHills />
-        <TerrainMesh terrain={terrain} regional={gameStateRef.current.mission.mapLayout === 'leipalingis_region'} highQuality={highQuality} grass={level.grass} />
-        <DistForest terrain={terrain} highQuality={highQuality} />
-        <GrassField terrain={terrain} highQuality={highQuality} />
+        <TerrainMesh terrain={terrain} regional={gameStateRef.current.mission.mapLayout === 'leipalingis_region'} highQuality={detailedWorld} grass={level.grass} />
+        <DistForest terrain={terrain} highQuality={detailedWorld} />
+        <GrassField terrain={terrain} highQuality={detailedWorld} />
         <TrackMarks gameStateRef={gameStateRef} terrain={terrain} />
         {/* Signs, traffic lights, the roundabout's island and junction markings, by the Lithuanian road rules. */}
         {gameStateRef.current.mission.mapLayout === 'leipalingis_region' && <RoadFurniture gameStateRef={gameStateRef} terrain={terrain} />}
@@ -1746,7 +1675,7 @@ const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, input
         const Icon = unit.type === 'infantry' ? Footprints : unit.type === 'tank' ? Shield : unit.type === 'apc' ? Truck : Crosshair;
         const covered = coverState(unit);
         return <button key={unit.id} ref={el => { if (el) unitBadges.current.set(unit.id, el); else unitBadges.current.delete(unit.id); }}
-          aria-label={`Map ${unit.type} ${unit.id}`} aria-pressed={unit.selected}
+          data-unit-badge={unit.id} aria-label={`Map ${unit.type} ${unit.id}`} aria-pressed={unit.selected}
           className="absolute top-0 left-0 w-6 h-4 items-center justify-center rounded-sm border shadow-sm"
           style={{ display: 'none' }}
           onPointerDown={e => e.stopPropagation()}
@@ -1761,8 +1690,9 @@ const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, input
       })}
       <CampaignMap gameStateRef={gameStateRef} inputRef={inputRef} />
       <TerrainReadout gameStateRef={gameStateRef} inputRef={inputRef} />
-      <button onClick={() => setHighQuality(q => !q)} className="absolute left-3 bottom-[216px] text-[10px] font-mono px-2 py-1 border border-[#576954] bg-[#142018e6] text-[#cfddbc]">
-        Graphics: {highQuality ? (quality ? `High (auto ${quality})` : 'High') : 'Standard'} · Home: focus troops
+      <button onClick={() => setHighQuality(q => !q)} style={{bottom: 'calc(var(--hud-bottom) + 10px)'}}
+        title="Switch between High and Standard graphics" className="absolute left-3 text-[11px] font-mono px-2 py-1.5 rounded-sm border border-[#547078] bg-[#0b181ee6] text-[#d2e0e4] hover:bg-[#243f48]">
+        Graphics: {highQuality ? (quality ? `High (auto ${quality})` : 'High') : 'Standard'}
       </button>
       {/* Screen-space selection rectangle */}
       <div

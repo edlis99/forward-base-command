@@ -1,4 +1,8 @@
 import React from 'react';
+import { useState } from 'react';
+import { Flag, Keyboard, LocateFixed, LogOut, Pause, Play, Volume2, VolumeX, X } from 'lucide-react';
+import { attackIndex } from '../game/raas';
+import { toggleMute, useMuted } from '../scene3d/audioPreference';
 import { GameState, UnitType, Stance, FormationType, DebugFlags } from '../game/types';
 import { SelectedForcePanel } from './SelectedForcePanel';
 import { Position } from '../game/types';
@@ -20,157 +24,124 @@ interface Props {
   onSetTimeScale: (s: number) => void;
 }
 
-const GameHUD: React.FC<Props> = ({ gameState, onChange, onFocus, onSpawn, onStance, onHold, onTogglePause, onExit, onDig, onUnload, onFormation, onToggleDebug, onSetTimeScale }) => {
-  const pool = gameState.reinforcementBudget + (gameState.mission.rewardKills ? gameState.rewardCP : 0);
+const panel = 'border border-[#476068a0] bg-[#0b181eef] shadow-md rounded-sm';
+const control = 'inline-flex items-center gap-1.5 justify-center rounded-sm h-7 px-2 hover:bg-white/15 aria-pressed:bg-[#325261]';
+const layers: [keyof DebugFlags, string][] = [
+  ['showCover', 'Cover'], ['showConcealment', 'Concealment'], ['showTactical', 'Tactical'], ['showMovement', 'Squads'],
+];
+const shortcuts = [
+  ['WASD · Q / E · Wheel', 'Pan, rotate, zoom'], ['Home', 'Focus troops'],
+  ['Click / drag · Shift', 'Select, add or remove'], ['Ctrl+A · Esc', 'All forces, clear'],
+  ['Right click / drag', 'Move, attack, occupy or face'], ['Shift / Ctrl + RMB', 'Queue or attack-move'],
+  ['H · C · T · Shift+T', 'Hold, cover, dig, trench line'], ['U', 'Board or unload an APC'],
+  ['F · X · G · Y', 'Hold fire, tight, defend, aggressive'], ['5 / 6 / 7 / 0', 'Line, wedge, column, auto'],
+  ['Space · 1 / 2 / 3 / 4', 'Pause, speed ¼× to 2×'], ['M', 'Toggle sound'],
+];
+const colors = { player: '#87d7fa', enemy: '#ff9b80', neutral: '#f5cb79' };
+const clock = (s: number) => [Math.floor(Math.max(0, s) / 60), Math.floor(Math.max(0, s) % 60)]
+  .map(n => String(n).padStart(2, '0')).join(':');
 
-  return (
-    <div className="pointer-events-none absolute inset-0 flex flex-col justify-between text-[#c0d0b0]">
-      {/* Top bar */}
-      <div className="pointer-events-auto flex items-center justify-between px-4 py-2 font-mono text-xs"
-        style={{ background: 'rgba(15,20,15,0.88)', borderBottom: '1px solid #2a3a2a' }}>
-        <div className="flex items-center gap-5">
-          <span style={{ color: '#a5cf6f' }}>● {gameState.mission.name}</span>
-          <span aria-label="Faction matchup" className="hidden xl:inline text-[10px]">
-            <span style={{ color: '#87cef0' }}>{factionFor(gameState, 'player').shortName}</span>
-            {' vs '}
-            <span style={{ color: '#e49678' }}>{factionFor(gameState, 'enemy').shortName}</span>
-          </span>
-          <span style={{ color: gameState.paused ? '#f0a030' : '#8a9a7a' }}>
-            {gameState.paused ? '⏸ PAUSED' : '▶ Active'}
-          </span>
-          <span>Pool: <span style={{ color: '#d4c47a' }}>{Math.floor(pool)}</span></span>
-          {gameState.mission.rewardKills && (
-            <span style={{ color: '#7a8a6a' }}>Kill rewards on</span>
-          )}
-        </div>
-        <div className="flex gap-2 items-center">
-          {/* Tactical time control */}
-          <div className="flex items-center gap-1 mr-2">
-            <span style={{ color: '#7a8a6a' }}>Time:</span>
-            {[
-              { s: 0.25, label: '¼×' },
-              { s: 0.5, label: '½×' },
-              { s: 1, label: '1×' },
-              { s: 2, label: '2×' },
-            ].map(({ s, label }) => (
-              <button key={s} onClick={() => onSetTimeScale(s)} className="px-2 py-0.5 border"
-                style={{
-                  background: Math.abs((gameState.timeScale ?? 1) - s) < 0.01 ? 'rgba(80,100,60,0.9)' : 'rgba(40,50,40,0.8)',
-                  borderColor: '#5a6a5a',
-                }}>{label}</button>
-            ))}
-          </div>
-          <button onClick={onTogglePause} className="px-2 py-1 border" style={{ background: 'rgba(40,50,40,0.8)', borderColor: '#5a6a5a' }}>
-            [Space] {gameState.paused ? 'Resume' : 'Pause'}
-          </button>
-          <button onClick={onExit} className="px-2 py-1 border" style={{ background: 'rgba(60,40,40,0.8)', borderColor: '#7a5a5a', color: '#e0a0a0' }}>
-            Abort
-          </button>
-        </div>
-      </div>
-
-      {/* Capture progress bar (top centre) */}
-      {(() => {
-        const cp = gameState.capturePoints.find(c => c.id === 'town_centre');
-        if (!cp) return null;
-        const pct = Math.round(((cp.progress + 1) / 2) * 100);
-        const holderColor = cp.owner === 'player' ? '#5cda5c' : cp.owner === 'enemy' ? '#da5c5c' : '#f0a030';
-        return (
-          <div className="pointer-events-none absolute top-10 left-1/2 -translate-x-1/2 font-mono text-[11px] px-3 py-2 min-w-[280px]"
-            style={{ background: 'rgba(15,20,15,0.9)', border: '1px solid #2a3a2a' }}>
-            <div className="flex justify-between mb-1">
-              <span style={{ color: '#a5cf6f' }}>{cp.label}</span>
-              <span style={{ color: holderColor }}>{cp.owner.toUpperCase()}</span>
-            </div>
-            <div style={{ width: '100%', height: 8, background: '#1a1f1a', border: '1px solid #2a3a2a', position: 'relative' }}>
-              <div style={{ width: `${pct}%`, height: '100%', background: holderColor, transition: 'width 0.3s' }} />
-              <div style={{ position: 'absolute', left: '50%', top: -2, bottom: -2, width: 1, background: '#5a6a5a' }} />
-            </div>
-          </div>
-        );
-      })()}
-
-      {/* Counterattack warning banner */}
-      {((gameState.script.__counterBannerUntil as number) ?? 0) > gameState.time && (
-        <div className="pointer-events-none absolute top-24 left-1/2 -translate-x-1/2 font-mono text-sm px-4 py-2"
-          style={{ background: 'rgba(80,20,20,0.92)', border: '1px solid #a04040', color: '#ffd0c0', letterSpacing: 1 }}>
-          ⚠ ENEMY COUNTERATTACK FROM CHURCH SQUARE
-        </div>
-      )}
-
-
-      {/* Mission Objectives panel */}
-      <div className="pointer-events-none absolute top-12 left-3 max-w-xs font-mono text-xs p-2"
-        style={{ background: 'rgba(15,20,15,0.85)', border: '1px solid #2a3a2a' }}>
-        <div className="mb-1" style={{ color: '#a5cf6f' }}>OBJECTIVES</div>
-        {gameState.objectives.map(o => (
-          <div key={o.id} className="flex gap-1" style={{
-            color: o.status === 'complete' ? '#5cda5c' : o.status === 'failed' ? '#da5c5c' : '#c0d0b0',
-            opacity: o.optional ? 0.85 : 1,
-          }}>
-            <span>{o.status === 'complete' ? '✓' : o.status === 'failed' ? '✗' : '●'}</span>
-            <span>{o.description}{o.optional && ' (opt)'}</span>
-          </div>
-        ))}
-        {gameState.capturePoints.length > 0 && (
-          <div className="mt-2">
-            <div className="mb-1" style={{ color: '#a5cf6f' }}>POINTS</div>
-            {gameState.capturePoints.map(cp => (
-              <div key={cp.id} className="flex justify-between gap-2">
-                <span>{cp.label}</span>
-                <span style={{ color: cp.owner === 'player' ? '#5cda5c' : cp.owner === 'enemy' ? '#da5c5c' : '#a0a0a0' }}>
-                  {cp.owner}{Math.abs(cp.progress) < 0.9 ? ` (${Math.round(cp.progress * 100)}%)` : ''}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* Hotkey legend */}
-      <div className="pointer-events-none absolute top-12 right-3 text-[10px] font-mono px-2 py-1"
-        style={{ background: 'rgba(15,20,15,0.85)', border: '1px solid #2a3a2a', color: '#8a9a7a' }}>
-        <div>Space: pause · 1/2/3/4: time ¼×/½×/1×/2× · WASD: pan · Q/E: rotate · Wheel: zoom</div>
-        <div>Click: select · Drag: box · Shift: toggle/add · Ctrl+A: all</div>
-        <div>RClick: move/attack/occupy cover · Shift: queue · Ctrl: attack-move</div>
-        <div>H: hold · F: hold-fire · X: tight · G: defend · Y: aggressive</div>
-        <div>C: cover · T: dig-in · Shift+T: trench line · U: load infantry into APC / unload · Home: focus</div>
-        <div>5/6/7: line/wedge/column · 0: auto</div>
-        <div>RAAS: R: radio (stopped APC) · B: spawn point (2 infantry build it)</div>
-        <div>F1: cover · F2: concealment · F3: tactical</div>
-      </div>
-
-      {/* Debug overlay toggle row */}
-      <div className="pointer-events-auto absolute top-44 right-3 text-[10px] font-mono p-2 flex flex-col gap-1"
-        style={{ background: 'rgba(15,20,15,0.85)', border: '1px solid #2a3a2a', color: '#a5cf6f' }}>
-        <div>DEBUG</div>
-        {([
-          ['showCover', 'Cover [F1]'],
-          ['showConcealment', 'Conceal [F2]'],
-          ['showTactical', 'Tactical [F3]'],
-          ['showMovement', 'Squads [F4]'],
-        ] as [keyof DebugFlags, string][]).map(([k, label]) => (
-          <button key={k} onClick={() => onToggleDebug(k)}
-            className="px-2 py-0.5 border text-left"
-            style={{
-              background: gameState.debug[k] ? 'rgba(80,100,60,0.9)' : 'rgba(40,50,40,0.8)',
-              borderColor: '#5a6a5a',
-              color: gameState.debug[k] ? '#e8f0c8' : '#a5cf6f',
-            }}>
-            {gameState.debug[k] ? '● ' : '○ '}{label}
-          </button>
-        ))}
-        <div className="mt-1 text-[9px]" style={{ color: '#7a8a6a' }}>
-          blue→green→yellow→red
-        </div>
-      </div>
-
-      <SelectedForcePanel state={gameState} onChange={onChange} onFocus={onFocus} onSpawn={onSpawn}
-        onStance={onStance} onHold={onHold} onDig={onDig} onUnload={onUnload} onFormation={onFormation} />
-
-      {/* Game over overlay now handled by MissionSummary in GameUI. */}
+function Objectives({ state, onFocus }: { state: GameState; onFocus: Props['onFocus'] }) {
+  const match = state.raas;
+  const target = match?.objectives[attackIndex(match.objectives, 'player')];
+  const points = state.capturePoints;
+  return <section aria-label="Objectives" className={`${panel} pointer-events-auto absolute top-[54px] left-3 w-[230px] max-w-[46vw] max-h-[34vh] overflow-auto`}>
+    <div className="px-3 pt-2 pb-1 text-[10px] tracking-[.15em] text-[#c2d2d7] flex justify-between items-center">
+      {match ? (target ? 'NEXT OBJECTIVE' : 'DEFEND') : 'OBJECTIVES'}<Flag size={12} />
     </div>
-  );
+    {!match && state.objectives.map(o => (
+      <div key={o.id} className="px-3 py-1" style={{ color: o.status === 'complete' ? '#95dbb0' : o.status === 'failed' ? colors.enemy : '#dfe9e8' }}>
+        {o.status === 'complete' ? '✓ ' : o.status === 'failed' ? '✗ ' : ''}{o.description}{o.optional && ' (optional)'}
+      </div>
+    ))}
+    {[...points].reverse().map(cp => {
+      const current = cp.id === target?.id;
+      const percent = Math.round(Math.abs(cp.progress) * 100);
+      const color = colors[cp.progress < 0 ? 'enemy' : cp.progress > 0 ? 'player' : cp.owner];
+      return <button key={cp.id} onClick={() => onFocus(cp.pos)} title={`Focus ${cp.label}`}
+        className="w-full text-left px-3 py-1.5 block hover:bg-white/10">
+        <span className="flex items-center justify-between gap-2">
+          <span className={current ? 'text-[17px] font-semibold leading-5' : 'text-xs'}>{cp.label}</span>
+          <span style={{color}} className="flex gap-1 items-center text-[11px]">{percent}%<LocateFixed size={13} /></span>
+        </span>
+        {(current || !match || percent < 100) && <span className="block h-[3px] mt-1.5 bg-[#486068]">
+          <span className="block h-full transition-[width]" style={{background: color, width: `${percent}%`}} />
+        </span>}
+        {current && <span className="block mt-1 text-[#c5d5d9] text-[11px] leading-4">
+          {target.status === 'locked' ? 'Move infantry into the marked area' : target.reason || 'Capture with infantry'}
+        </span>}
+      </button>;
+    })}
+    {match && <div className="px-3 py-1.5 text-[#b3c9ce] border-t border-white/10 text-[10px] leading-4">
+      {state.objectives[1]?.description.split(' · reinforcements')[0].replace('Forward spawn: no radio yet: select an APC, press R', 'Forward spawn · APC + R for radio')}
+    </div>}
+  </section>;
+}
+
+const GameHUD: React.FC<Props> = ({ gameState: state, onChange, onFocus, onSpawn, onStance, onHold, onTogglePause, onExit, onDig, onUnload, onFormation, onToggleDebug, onSetTimeScale }) => {
+  const [help, setHelp] = useState(false);
+  const [abort, setAbort] = useState(false);
+  const muted = useMuted();
+  const match = state.raas;
+  const events = state.eventLog.filter(e => state.time - e.time < 8 && !e.message.startsWith('Mission:') &&
+    !(match && e.type === 'objective' && match.objectives.some(o => e.message.includes(o.name) && !state.capturePoints.some(cp => cp.id === o.id)))).slice(0, 3);
+
+  return <div className="pointer-events-none absolute inset-0 font-sans text-xs text-[#e2eff1]">
+    <header className="pointer-events-auto flex h-11 gap-1 md:gap-3 px-2 md:px-4 items-center border-b border-[#40565c] bg-[#0a161df2] shadow-md">
+      <strong className="hidden lg:block tracking-[.15em] text-[#ebcf8e] truncate">{match ? 'RAAS  /  LEIPALINGIS' : state.mission.name}</strong>
+      <div aria-label="Faction matchup" className="flex items-center gap-2 sm:gap-3 font-semibold tabular-nums">
+        {(['player', 'enemy'] as const).map(team =>
+          <span key={team} className="flex items-center gap-1.5" style={{color: colors[team]}}>
+            <span className="hidden sm:inline text-[11px] tracking-wider">{factionFor(state, team).shortName}</span>
+            {match && <span className="text-base leading-none" title={team + ' tickets'}>{Math.max(0, Math.ceil(match.tickets[team]))}</span>}
+          </span>)}
+      </div>
+      <span className="flex-1" />
+      <span className="font-mono tabular-nums text-sm mr-1" title={match ? 'Time remaining' : 'Elapsed time'}>
+        {clock(match ? Math.ceil(match.rules.timeLimit - state.time) : state.time)}
+      </span>
+      <div className="hidden sm:flex items-center gap-1">
+        {[.25, .5, 1, 2].map((speed, i) => <button key={speed} onClick={() => onSetTimeScale(speed)}
+          title={`Time scale (${i + 1})`} className={control} aria-pressed={state.timeScale === speed}>{['¼×','½×','1×','2×'][i]}</button>)}
+      </div>
+      <button onClick={onTogglePause} title="Pause or resume (Space)" aria-label={state.paused ? 'Resume' : 'Pause'}
+        className={`${control} ${state.paused ? 'bg-[#f5cb79] text-[#101a1c] hover:bg-[#ffdc99]' : 'bg-white/10'}`}>
+        {state.paused ? <Play size={14} /> : <Pause size={14} />}<span className="hidden md:inline">{state.paused ? 'Resume' : 'Pause'}</span>
+      </button>
+      <button className={control} onClick={toggleMute} title="Sound (M)" aria-label={muted ? 'Unmute' : 'Mute'}>{muted ? <VolumeX size={16}/> : <Volume2 size={16}/>}</button>
+      <button className={control} aria-expanded={help} aria-label="Controls" onClick={() => {setAbort(false); setHelp(!help);}}>
+        <Keyboard size={17} /><span className="hidden lg:inline">Controls</span>
+      </button>
+      <button className={control} onClick={() => {setHelp(false); setAbort(!abort);}} title="Abort mission" aria-label="Abort" aria-expanded={abort}><LogOut size={15}/></button>
+    </header>
+    <Objectives state={state} onFocus={onFocus} />
+    {((state.script.__counterBannerUntil as number) ?? 0) > state.time &&
+      <div className="absolute top-14 left-1/2 -translate-x-1/2 bg-[#602921ed] p-3 font-semibold text-[#ffd0c0]">ENEMY COUNTERATTACK FROM CHURCH SQUARE</div>}
+    <aside aria-live="polite" className="absolute right-3 top-[54px] w-fit max-w-[44vw] flex flex-col gap-1 items-end">
+      {events.map((event, i) => <div key={i} style={{opacity: Math.min(1, 8 - (state.time - event.time))}}
+        className="rounded-sm bg-[#0b181ee6] px-2 py-1.5 shadow-sm">
+        <b className="mr-2 uppercase text-[10px] tracking-wider" style={{color: event.type === 'contact' || event.type === 'kill' ? colors.enemy : colors.player}}>{event.type}</b>
+        {event.message}
+      </div>)}
+    </aside>
+    {help && <aside aria-label="Controls and overlays" className={`${panel} pointer-events-auto absolute top-[52px] right-3 max-w-[94vw] max-h-[72vh] p-3 overflow-y-auto z-20`}>
+      <div className="flex items-center justify-between tracking-widest mb-2">CONTROLS<button onClick={() => setHelp(false)} aria-label="Close controls"><X size={16}/></button></div>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-[11px]">
+        {shortcuts.map(([keys, action]) => <React.Fragment key={keys}><dt className="font-mono text-[#9cdbef]">{keys}</dt><dd>{action}</dd></React.Fragment>)}
+        {match && <><dt className="font-mono text-[#9cdbef]">R / B</dt><dd>Radio on stopped APC / build with 2 infantry</dd></>}
+      </dl>
+      <div className="mt-3 pt-2 border-t border-white/15 grid grid-cols-2 gap-1">
+        {layers.map(([k, label], i) => <button key={k} className={control} aria-pressed={state.debug[k]} onClick={() => onToggleDebug(k)}>F{i + 1} · {label}</button>)}
+      </div>
+    </aside>}
+    {abort && <div className={`${panel} pointer-events-auto absolute right-3 top-[52px] p-3 z-20`}>
+      <div className="mb-2">Leave the current battle?</div>
+      <button className={control} onClick={() => setAbort(false)}>Stay</button>
+      <button className={`${control} text-[#ffae99]`} onClick={onExit}>Abort mission</button>
+    </div>}
+    <SelectedForcePanel state={state} onChange={onChange} onFocus={onFocus} onSpawn={onSpawn}
+      onStance={onStance} onHold={onHold} onDig={onDig} onUnload={onUnload} onFormation={onFormation} />
+  </div>;
 };
 
 export default GameHUD;

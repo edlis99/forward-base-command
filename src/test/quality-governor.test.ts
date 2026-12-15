@@ -55,6 +55,13 @@ describe('the quality governor', () => {
     expect(result.level).toBe(MAX_LEVEL);
   });
 
+  it('recovers from sustained multi-hundred-millisecond frames without punishing a single load stall', () => {
+    const g = createGovernor();
+    sampleFrame(g, 900, 5000);
+    expect(run(g, 16, 1, 5000).level).toBe(0);
+    expect(run(g, 510, 4.1, 6000).level).toBe(2);
+  });
+
   it('starts over when High is chosen again', () => {
     const governor = createGovernor(0);
     const { level, now } = run(governor, 60, 20, 0);

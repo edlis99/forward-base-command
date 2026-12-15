@@ -405,10 +405,11 @@ export function makeRaasMission(setup: RaasSetup): MissionDef {
       const raas: RaasState = { chainId: setup.chain.id, chainName: setup.chain.name, objectives,
         tickets: { player: rules.startTickets, enemy: rules.startTickets }, rules, charged: {}, bleed: { player: 0, enemy: 0 }, aiTimer: 0,
         mains: { player: { ...setup.mains.player }, enemy: { ...setup.mains.enemy } }, fobs: [], reserve: [] };
+      const known = knownTo(raas, 'player');
       const mid = objs[Math.floor(objs.length / 2)].pos;
       return {
         units: [...deploy('player', setup.mains.player, mid, setup.composition), ...deploy('enemy', setup.mains.enemy, mid, setup.composition)],
-        capturePoints: objectives.map(o => ({ id: o.id, label: o.name, pos: o.pos, radius: o.radius, owner: o.owner, progress: o.progress })),
+        capturePoints: objectives.filter((_, i) => known[i]).map(o => ({ id: o.id, label: o.name, pos: o.pos, radius: o.radius, owner: o.owner, progress: o.progress })),
         objectives: [{ id: 'raas', description: 'Capture objectives in order and drain the enemy\'s tickets', status: 'active' },
           { id: 'raas_spawn', description: 'Forward spawn: select an APC and press R for a radio', status: 'active', optional: true }],
         raas,

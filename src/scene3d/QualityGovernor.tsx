@@ -14,9 +14,9 @@ export function QualityGovernor({ active, resetKey, onLevel }: { active: boolean
   useEffect(() => {
     resetGovernor(governor.current, performance.now());
     reported.current = 0;
+    gl.domElement.dataset.qualityLevel = '0';
     onLevel(0);
-  }, [resetKey, onLevel]);
-  useEffect(() => { gl.domElement.dataset.qualityLevel = '0'; }, [gl]);
+  }, [resetKey, onLevel, gl]);
   useFrame((_, delta) => {
     if (!active || document.hidden) return;
     const level = sampleFrame(governor.current, delta * 1000, performance.now());

@@ -9,6 +9,8 @@ import {
 import { selectUnits, controllable } from '../game/selection';
 import { takeCoverForSelected } from '../game/cover';
 import Scene3D from '../scene3d/Scene3D';
+import { forcePanelHeight } from './forceLayout';
+import { toggleMute } from '../scene3d/audioPreference';
 import GameHUD from './GameHUD';
 import MissionSelect from './MissionSelect';
 import DeploymentScreen from './DeploymentScreen';
@@ -114,6 +116,7 @@ const GameUI: React.FC = () => {
         e.preventDefault(); selectUnits(state, state.units.filter(controllable).map(u => u.id)); triggerHudUpdate(); return;
       }
       inputRef.current.keys.add(k);
+      if (k === 'm' && !e.ctrlKey && !e.metaKey && !e.altKey) toggleMute();
       if (k === 'c') { takeCoverForSelected(state); triggerHudUpdate(); }
       if (k === 'r' && state.raas) {
         // RAAS: a selected, stopped APC deploys a radio where it stands.
@@ -197,7 +200,7 @@ const GameUI: React.FC = () => {
   }
 
   return (
-    <div className="relative w-full h-screen overflow-hidden" style={{ background: '#0d1110' }}>
+    <div className="relative w-full h-screen overflow-hidden" style={{ background: '#0d1110', '--hud-bottom': `${forcePanelHeight(gameStateRef.current)}px` } as React.CSSProperties}>
       <Scene3D
         gameStateRef={gameStateRef as React.MutableRefObject<GameState>}
         inputRef={inputRef}

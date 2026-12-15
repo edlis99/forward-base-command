@@ -36,7 +36,7 @@ export const SEVERE_MS = 45;
 /** Frames each verdict is the median of (half a second to a second of play): new ones every time, none left over from before. */
 const VERDICT_FRAMES = 30;
 /** Slow verdicts in a row that cost a level, the quiet after the game starts or a level changes, and the longest frame that counts (a hidden tab's is not one). */
-const SLOW_VERDICTS = 3, SETTLE_MS = 4000, LONGEST_MS = 400;
+const SLOW_VERDICTS = 3, SETTLE_MS = 4000, LONGEST_MS = 2000;
 
 export interface Governor {
   level: number;
@@ -59,6 +59,15 @@ const median = (values: number[]) => {
 export function sampleFrame(governor: Governor, frameMs: number, now: number): number {
   if (now < governor.quietUntil || frameMs > LONGEST_MS || frameMs <= 0) return governor.level;
   governor.frames.push(frameMs);
+  // At single-digit FPS even one 30-frame sample can take half a minute.
+  // Eight consecutive visible slow frames justify an earlier drop, isolated stalls do not.
+  if (frameMs >= 120 && governor.frames.length >= 8 && governor.frames.slice(-8).every(ms => ms >= 120)) {
+    governor.level = Math.min(MAX_LEVEL, governor.level + 2);
+    governor.frames.length = 0;
+    governor.slowVerdicts = 0;
+    governor.quietUntil = now + SETTLE_MS;
+    return governor.level;
+  }
   if (governor.frames.length < VERDICT_FRAMES) return governor.level;
   const typical = median(governor.frames);
   governor.frames.length = 0;
