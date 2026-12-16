@@ -55,13 +55,25 @@ export function hash2(x: number, y: number) {
   return s - Math.floor(s);
 }
 
+// Neighbouring elevation and colour samples repeatedly evaluate the same
+// lattice corners. A bounded direct-mapped cache stores exact double values.
+const latticeX = new Int32Array(16384).fill(-2147483648);
+const latticeY = new Int32Array(16384);
+const latticeValue = new Float64Array(16384);
+function lattice(x: number, y: number) {
+  const k = (Math.imul(x, 109) + Math.imul(y, 781)) & 16383;
+  if (latticeX[k] === x && latticeY[k] === y) return latticeValue[k];
+  latticeX[k] = x; latticeY[k] = y;
+  return latticeValue[k] = hash2(x, y);
+}
+
 function valueNoise(x: number, y: number) {
   const ix = Math.floor(x), iy = Math.floor(y);
   const fx = x - ix, fy = y - iy;
   const sx = fx * fx * (3 - 2 * fx);
   const sy = fy * fy * (3 - 2 * fy);
-  const a = hash2(ix, iy), b = hash2(ix + 1, iy);
-  const c = hash2(ix, iy + 1), d = hash2(ix + 1, iy + 1);
+  const a = lattice(ix, iy), b = lattice(ix + 1, iy);
+  const c = lattice(ix, iy + 1), d = lattice(ix + 1, iy + 1);
   return (a * (1 - sx) + b * sx) * (1 - sy) + (c * (1 - sx) + d * sx) * sy;
 }
 
@@ -184,6 +196,19 @@ function shoreFlagsOf(terrain: TerrainCell[][]): Uint8Array {
   return flags;
 }
 
+// Mesh samples lie on integer or half-integer coordinates, so the two
+// shore bands need only four kernels. Keep non-grid queries exact.
+const shoreKernels: number[][] = [];
+function kernel(start: number, end: number, pos: number, sigma: number) {
+  const cacheable = (sigma === SHORE_SIGMA || sigma === .9) && Number.isInteger(pos * 2);
+  const k = (sigma === SHORE_SIGMA ? 0 : 2) + (Number.isInteger(pos) ? 0 : 1);
+  if (cacheable && shoreKernels[k]) return shoreKernels[k];
+  const weights: number[] = [];
+  for (let i = start; i <= end; i++) weights.push(phi((i + 1 - pos) / sigma) - phi((i - pos) / sigma));
+  if (cacheable) shoreKernels[k] = weights;
+  return weights;
+}
+
 /**
  * The water's smooth share (0 to 1) at a point: the cell raster blurred by a Gaussian of
  * `sigma` cells (the window reaches 3 sigma, at most 3 cells).
@@ -193,9 +218,7 @@ export function shoreWetness(terrain: TerrainCell[][], gx: number, gz: number, s
   const flag = shoreFlagsOf(terrain)[cz * W + cx];
   if (flag !== 1) return flag === 2 ? 1 : 0;
   const reach = Math.min(3, 3 * sigma), x0 = Math.floor(gx - reach), x1 = Math.floor(gx + reach), z0 = Math.floor(gz - reach), z1 = Math.floor(gz + reach);
-  const wx: number[] = [], wz: number[] = [];
-  for (let k = x0; k <= x1; k++) wx.push(phi((k + 1 - gx) / sigma) - phi((k - gx) / sigma));
-  for (let k = z0; k <= z1; k++) wz.push(phi((k + 1 - gz) / sigma) - phi((k - gz) / sigma));
+  const wx = kernel(x0, x1, gx, sigma), wz = kernel(z0, z1, gz, sigma);
   let wet = 0, total = 0;
   for (let k = z0; k <= z1; k++) for (let i = x0; i <= x1; i++) {
     const w = wx[i - x0] * wz[k - z0];
@@ -361,8 +384,13 @@ function nearbyGround(terrain: TerrainCell[][], gx: number, gz: number, water: b
   return w > 0 ? { level: level / w, relief: relief / w, elev: elev / w } : water ? { level: GROUND_LEVEL.water, relief: RELIEF.water, elev: 0 } : { level: 0, relief: 1, elev: 0 };
 }
 
+/** The ground mesh has already computed these two values for its material blend. */
+export function groundVertexHeight(terrain: TerrainCell[][], gx: number, gz: number, shore: number, bed: number) {
+  return heightAt(terrain, gx, gz, 'bed', shore, bed);
+}
+
 /** `road` treats bridge cells as plain road (used only to find deck end heights). */
-function heightAt(terrain: TerrainCell[][] | undefined, gx: number, gz: number, mode: HeightMode): number {
+function heightAt(terrain: TerrainCell[][] | undefined, gx: number, gz: number, mode: HeightMode, knownShore?: number, knownBed?: number): number {
   if (!terrain || terrain.length === 0) return 0;
   if (mode === 'deck') {
     const deck = deckAt(terrain, gx, gz);
@@ -378,10 +406,13 @@ function heightAt(terrain: TerrainCell[][] | undefined, gx: number, gz: number, 
     part.w += w; part.level += g.level * w; part.relief += g.relief * w; part.elev += g.elev * w;
   }
   // Where the road surface is wanted, and away from any water, the cells' own blend.
-  const shore = mode === 'road' ? 0 : smoothShoreShare(terrain, gx, gz), share = wetGroundShare(terrain, gx, gz, shore);
+  const shore = knownShore ?? (mode === 'road' ? 0 : smoothShoreShare(terrain, gx, gz));
+  const share = knownBed ?? wetGroundShare(terrain, gx, gz, shore);
   const total = land.w + water.w;
   let level = land.level, relief = land.relief, elev = land.elev;
-  if (water.w > 0 || share > 0) {
+  if (share >= 1 && water.w > 1e-6) {
+    level = total * (water.level / water.w); relief = total * (water.relief / water.w); elev = total * (water.elev / water.w);
+  } else if (water.w > 0 || share > 0) {
     // The ground mixes from its land values to the river bed's by the shore's smooth share.
     const L = land.w > 1e-6 ? { level: land.level / land.w, relief: land.relief / land.w, elev: land.elev / land.w } : nearbyGround(terrain, gx, gz, false, mode);
     const Wt = water.w > 1e-6 ? { level: water.level / water.w, relief: water.relief / water.w, elev: water.elev / water.w } : nearbyGround(terrain, gx, gz, true, mode);

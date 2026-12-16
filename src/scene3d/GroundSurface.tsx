@@ -9,7 +9,7 @@ import { makeGrainTexture } from './materials';
 import { buildGroundGeometry } from './groundGeometry';
 import { SectionShells } from './GrassShells';
 import type { GrassLayers } from './grassLayers';
-import { COVER_UV, grassMask, GROUND_ORDER, TUFTS_ORDER } from './groundCover';
+import { COVER_UV, grassMask, GROUND_ORDER } from './groundCover';
 import { groundHeightAt, hash2, smoothShoreShare, spillPast, WATER_DEPTH, waterBedHeightAt } from './terrainHeight';
 import { useLakeWaterMaterial } from './LakeWaterMaterial';
 import { refitInstances } from './instanceBounds';
@@ -19,6 +19,8 @@ import { useCloseMode } from './viewLod';
 
 const W = MAP_COLS;
 const H = MAP_ROWS;
+// Shared across the entire board, like the ground maps and bush geometry.
+const grain = makeGrainTexture(1.6);
 
 /**
  * One continuous, vertex-coloured landscape mesh for the whole map.
@@ -33,14 +35,12 @@ const H = MAP_ROWS;
 export function GroundSurface({ terrain, section, regional = false, shells = null }: { terrain: TerrainCell[][]; section: MapSection; regional?: boolean; shells?: GrassLayers | null }) {
   const geometry = useMemo(() => buildGroundGeometry(terrain, section, regional), [terrain, regional, section]);
 
-  const grain = useMemo(() => makeGrainTexture(1.6), []);
   const roads = useMemo(() => regional ? createRoadData(section, terrain) : undefined, [regional, section, terrain]);
   const material = useMemo(() => landscapeMaterial(grain, roads, section, { mask: grassMask(terrain, regional), uv: COVER_UV }),
-    [grain, roads, section, terrain, regional]);
+    [roads, section, terrain, regional]);
   useEffect(() => () => { material.dispose(); }, [material]);
   useEffect(() => () => { roads?.dispose(); (roads?.userData.overlap as THREE.Texture | undefined)?.dispose(); }, [roads]);
   useEffect(() => () => { geometry.dispose(); }, [geometry]);
-  useEffect(() => () => grain.dispose(), [grain]);
   return (
     <>
       <mesh geometry={geometry} receiveShadow raycast={() => null} renderOrder={GROUND_ORDER}>
@@ -211,67 +211,6 @@ export function ShoreReeds({ terrain, section }: { terrain: TerrainCell[][]; sec
   }, [clumps, terrain]);
   if (!clumps.length) return null;
   return <instancedMesh ref={ref} args={[geometry, material, clumps.length]} raycast={() => null} />;
-}
-
-/** Grass tufts for tall_grass cells — replaces the old raised green boxes. */
-export function GrassTufts({ terrain, section }: { terrain: TerrainCell[][]; section: MapSection }) {
-  const tufts = useMemo(() => {
-    const out: Array<{ x: number; z: number; s: number; rot: number; tint: number }> = [];
-    for (let y = section.y; y < section.y + section.height; y++) for (let x = section.x; x < section.x + section.width; x++) {
-      if (terrain[y][x].type !== 'tall_grass') continue;
-      const n = 4;
-      for (let i = 0; i < n; i++) {
-        const a = hash2(x * 3 + i * 1.7, y * 5 + i * 2.3);
-        const b = hash2(x * 7 + i * 2.9, y * 11 + i * 1.1);
-        out.push({
-          x: x + 0.12 + a * 0.76,
-          z: y + 0.12 + b * 0.76,
-          s: 0.2 + a * 0.16,
-          rot: b * Math.PI,
-          tint: 0.82 + a * 0.36,
-        });
-      }
-    }
-    return out;
-  }, [terrain, section]);
-
-  const blades = useMemo(() => {
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute([
-      -.4,0,0,0,1,0,.1,0,0, .1,0,0,.4,.8,.1,.4,0,0, 0,0,-.3,0,.9,0,0,0,.3,
-    ], 3));
-    geometry.computeVertexNormals(); return geometry;
-  }, []);
-  useEffect(() => () => blades.dispose(), [blades]);
-  const ref = React.useRef<THREE.InstancedMesh>(null);
-  React.useEffect(() => {
-    if (!ref.current) return;
-    const tmp = new THREE.Object3D();
-    const col = new THREE.Color();
-    const bse = new THREE.Color('#7a8a4a');
-    for (let i = 0; i < tufts.length; i++) {
-      const t = tufts[i];
-      tmp.position.set(t.x, groundHeightAt(terrain, t.x, t.z) + t.s * 0.55, t.z);
-      tmp.scale.set(t.s * 1.3, t.s * 1.5, t.s * 1.3);
-      tmp.rotation.set(0, t.rot, 0);
-      tmp.updateMatrix();
-      ref.current.setMatrixAt(i, tmp.matrix);
-      col.copy(bse).multiplyScalar(t.tint);
-      ref.current.setColorAt(i, col);
-    }
-    ref.current.instanceMatrix.needsUpdate = true;
-    if (ref.current.instanceColor) ref.current.instanceColor.needsUpdate = true;
-    ref.current.computeBoundingSphere();
-  }, [tufts, terrain]);
-
-  if (tufts.length === 0) return null;
-  return (
-    <instancedMesh key={tufts.length} ref={ref} args={[undefined, undefined, tufts.length]} raycast={() => null} renderOrder={TUFTS_ORDER}>
-      <primitive object={blades} attach="geometry" />
-      {/* No depth written: units and rings are never hidden in the grass. */}
-      <meshStandardMaterial side={THREE.DoubleSide} roughness={0.95} depthWrite={false} />
-    </instancedMesh>
-  );
 }
 
 /** Loose rocks, ruts and scrub scattered over open ground for scale detail. */

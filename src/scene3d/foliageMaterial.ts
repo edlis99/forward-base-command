@@ -71,7 +71,7 @@ const FRAGMENT = /* glsl */ `
 float folCrown = smoothstep(-0.55, 0.85, vFolPos.y);
 float folClump = 0.6 * folNoise(vFolPos * 4.2 + vFolSeed * 41.0) + 0.4 * folNoise(vFolPos * 9.0 + vFolSeed * 17.0);
 vec3 folTint = mix(vec3(0.88, 0.97, 0.95), vec3(1.08, 1.03, 0.88), folClump);
-diffuseColor.rgb *= folTint * mix(0.55, 1.1, folCrown) * (0.62 + 0.75 * folClump);`;
+diffuseColor.rgb *= folTint * mix(0.55, 1.14, folCrown) * (0.29 + 1.45 * folClump);`;
 
 // For each soldier: the leaves nearer the eye than he is, and within the window's width of the line of sight to him.
 const REVEAL = /* glsl */ `

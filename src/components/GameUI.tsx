@@ -42,6 +42,14 @@ const GameUI: React.FC = () => {
 
   const triggerHudUpdate = useCallback(() => setHudVersion(v => v + 1), []);
 
+  const toggleFollow = useCallback(() => {
+    const input = inputRef.current;
+    const hasSelection = gameStateRef.current?.units.some(u => u.selected && controllable(u));
+    input.followSelection = !!hasSelection && !input.followSelection;
+    if (input.followSelection) delete input.cameraFocus;
+    triggerHudUpdate();
+  }, [triggerHudUpdate]);
+
   // The first battle's files start arriving while the player reads the menu, so the deploy button waits only for the rest.
   useEffect(() => {
     const id = setTimeout(() => { void preloadFirstBattleVisuals(); }, 300);
@@ -118,6 +126,7 @@ const GameUI: React.FC = () => {
         e.preventDefault(); selectUnits(state, state.units.filter(controllable).map(u => u.id)); triggerHudUpdate(); return;
       }
       inputRef.current.keys.add(k);
+      if (k === 'z' && !e.ctrlKey && !e.metaKey && !e.altKey) toggleFollow();
       if (k === 'm' && !e.ctrlKey && !e.metaKey && !e.altKey) toggleMute();
       if (k === 'c') { takeCoverForSelected(state); triggerHudUpdate(); }
       if (k === 'r' && state.raas) {
@@ -170,7 +179,7 @@ const GameUI: React.FC = () => {
     window.addEventListener('keyup', onUp);
     window.addEventListener('blur', onBlur);
     return () => { window.removeEventListener('keydown', onDown); window.removeEventListener('keyup', onUp); window.removeEventListener('blur', onBlur); };
-  }, [phase, triggerHudUpdate]);
+  }, [phase, triggerHudUpdate, toggleFollow]);
 
   const handleSpawn = useCallback((type: UnitType) => {
     if (!gameStateRef.current) return;
@@ -214,6 +223,8 @@ const GameUI: React.FC = () => {
       <GameHUD
         gameState={gameStateRef.current}
         onChange={triggerHudUpdate}
+        following={!!inputRef.current.followSelection}
+        onFollow={toggleFollow}
         onFocus={pos => { inputRef.current.cameraFocus = pos; }}
         onSpawn={handleSpawn}
         onStance={handleStance}

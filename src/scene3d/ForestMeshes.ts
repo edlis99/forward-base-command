@@ -274,3 +274,85 @@ export function distCrown(species: ForestSpecies): THREE.BufferGeometry {
   crowns.set(species, geometry);
   return geometry;
 }
+
+/**
+ * At tactical zoom the branches are smaller than a pixel, but the gaps
+ * between their tips are visible. Model the mass of each bough as a separate,
+ * irregular whorl. The trunk, shadowed skirts and sunlit tips form one mesh.
+ * All species use one opaque material and a mipmapped leaf pattern.
+ */
+const middleTrees = new Map<ForestSpecies, THREE.BufferGeometry>();
+export function middleTree(species: ForestSpecies): THREE.BufferGeometry {
+  const cached = middleTrees.get(species);
+  if (cached) return cached;
+  const pine = species === 'pine', spruce = species === 'spruce', conifer = pine || spruce;
+  const oak = species === 'oak', birch = species === 'birch', apple = species === 'apple';
+  const base = new THREE.Color(CROWN_COLOUR[species]);
+  const bark = new THREE.Color(birch ? '#bcbaa4' : pine ? '#895e46' : '#655040');
+  const profile = CROWN_PROFILE[species];
+  const rand = seeded(species.charCodeAt(1) * 31 + species.length);
+  const writer = new MeshWriter();
+  const girth = oak ? .05 : apple ? .04 : .028;
+  writer.tube(v(0, -.025, 0), v(.018, .77, -.02), girth, girth * .45, 4);
+  for (let i = 0; i < writer.colors.length; i += 3) bark.toArray(writer.colors, i);
+  const vertex = (p: THREE.Vector3, n: THREE.Vector3, shade: number) => {
+    const k = writer.addVertex(p, n.normalize(), p.x * .67 + p.y * .24, p.z * .67 + p.y * .13, shade);
+    writer.colors[k * 3] *= base.r;
+    writer.colors[k * 3 + 1] *= base.g;
+    writer.colors[k * 3 + 2] *= base.b;
+    return k;
+  };
+  const bough = (x: number, y: number, z: number, radius: number, rise: number, rotation: number, sides: number) => {
+    const light = (.64 + y * .65) * (.91 + rand() * .28);
+    const top = vertex(v(x * .74, y + rise, z * .74), v(x, 1, z), light * 1.57);
+    const bottom = vertex(v(x * .56, y - rise * .49, z * .56), v(x, -.6, z), light * .56);
+    const first = top + 2;
+    for (let i = 0; i < sides; i++) {
+      const a = rotation + Math.PI * 2 * (i + rand() * .19) / sides;
+      const dx = Math.cos(a), dz = Math.sin(a);
+      const r = radius * (.77 + .4 * rand());
+      const point = v(x + r * dx, y + rise * (rand() - .5) * .46, z + r * dz);
+      const n = v(dx + x, .19 + rand() * .45, dz + z);
+      const j = vertex(point, n, light * (.74 + rand() * .44));
+      const next = first + (i + 1) % sides;
+      writer.indices.push(j, top, next, j, next, bottom);
+    }
+  };
+
+  const count = spruce ? 13 : conifer ? 11 : oak ? 10 : 9;
+  for (let i = 0; i < count; i++) {
+    const t = i / count, a = i * golden;
+    const spread = profile[1][1] * (conifer ? (spruce ? 1.25 : .91) * (1 - t * .79) : 1 - t * t * .44);
+    const offset = spread * (.43 + .19 * rand());
+    const height = profile[0][0] + (.84 - profile[0][0]) * t + rand() * .045;
+    bough(Math.cos(a) * offset, height, Math.sin(a) * offset,
+      spread * (conifer ? .52 : .59), (conifer ? .2 : .24) * (1 - .5 * t), a, conifer ? 4 : 5);
+  }
+  bough(.018, .805, -.012, spruce ? .15 : pine ? .22 : oak ? .34 : .26, .195, 1, 7);
+  const result = writer.build();
+  result.userData = { species, detail: 'tactical' };
+  middleTrees.set(species, result);
+  return result;
+}
+
+/** Greyscale variation inside boughs. Mipmaps filter out the smaller leaves as the camera pulls back. */
+export function boughTexture() {
+  const side = 64, data = new Uint8Array(side * side * 4);
+  const rand = seeded(917);
+  const noise = Float32Array.from({ length: side * side }, rand);
+  const sample = (x: number, y: number) => noise[(x & 63) + ((y & 63) * side)];
+  for (let y = 0; y < side; y++) for (let x = 0; x < side; x++) {
+    const fleck = sample(x, y), clump = (sample(x + 1, y) + sample(x, y + 1) + sample(x - 1, y + 1)) / 3;
+    const value = Math.min(255, 58 + 138 * fleck + 118 * clump);
+    const offset = (y * side + x) * 4;
+    data[offset] = data[offset + 1] = data[offset + 2] = value;
+    data[offset + 3] = 255;
+  }
+  const map = new THREE.DataTexture(data, side, side);
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  map.generateMipmaps = true;
+  map.minFilter = THREE.LinearMipmapLinearFilter;
+  map.magFilter = THREE.LinearFilter;
+  map.needsUpdate = true;
+  return map;
+}

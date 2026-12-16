@@ -12,6 +12,8 @@ interface Props {
   gameState: GameState;
   onChange: () => void;
   onFocus: (pos: Position) => void;
+  following: boolean;
+  onFollow: () => void;
   onSpawn: (type: UnitType) => void;
   onStance: (s: Stance) => void;
   onHold: () => void;
@@ -30,7 +32,7 @@ const layers: [keyof DebugFlags, string][] = [
   ['showCover', 'Cover'], ['showConcealment', 'Concealment'], ['showTactical', 'Tactical'], ['showMovement', 'Squads'],
 ];
 const shortcuts = [
-  ['WASD · Q / E · Wheel', 'Pan, rotate, zoom'], ['Home', 'Focus troops'],
+  ['WASD · Q / E · Wheel', 'Pan, rotate, zoom'], ['Home · Z', 'Focus troops, follow selection'],
   ['Click / drag · Shift', 'Select, add or remove'], ['Ctrl+A · Esc', 'All forces, clear'],
   ['Right click / drag', 'Move, attack, occupy or face'], ['Shift / Ctrl + RMB', 'Queue or attack-move'],
   ['H · C · T · Shift+T', 'Hold, cover, dig, trench line'], ['U', 'Board or unload an APC'],
@@ -45,13 +47,14 @@ function Objectives({ state, onFocus }: { state: GameState; onFocus: Props['onFo
   const match = state.raas;
   const target = match?.objectives[attackIndex(match.objectives, 'player')];
   const points = state.capturePoints;
+  const secondary = match ? [] : state.objectives.filter(o => o.optional);
   return <section aria-label="Objectives" className={`${panel} pointer-events-auto absolute top-[54px] left-3 w-[230px] max-w-[46vw] max-h-[34vh] overflow-auto`}>
     <div className="px-3 pt-2 pb-1 text-[10px] tracking-[.15em] text-[#c2d2d7] flex justify-between items-center">
       {match ? (target ? 'NEXT OBJECTIVE' : 'DEFEND') : 'OBJECTIVES'}<Flag size={12} />
     </div>
-    {!match && state.objectives.map(o => (
+    {!match && state.objectives.filter(o => !o.optional).map(o => (
       <div key={o.id} className="px-3 py-1" style={{ color: o.status === 'complete' ? '#95dbb0' : o.status === 'failed' ? colors.enemy : '#dfe9e8' }}>
-        {o.status === 'complete' ? '✓ ' : o.status === 'failed' ? '✗ ' : ''}{o.description}{o.optional && ' (optional)'}
+        {o.status === 'complete' ? '✓ ' : o.status === 'failed' ? '✗ ' : ''}{o.description}
       </div>
     ))}
     {[...points].reverse().map(cp => {
@@ -72,13 +75,19 @@ function Objectives({ state, onFocus }: { state: GameState; onFocus: Props['onFo
         </span>}
       </button>;
     })}
+    {secondary.length > 0 && <details className="border-t border-white/10 px-3 py-2 text-[11px] text-[#c5d5d9]">
+      <summary className="cursor-pointer hover:text-white">Optional goals · {secondary.filter(o => o.status === 'complete').length}/{secondary.length}</summary>
+      {secondary.map(o => <div key={o.id} className="mt-1.5" style={{ color: o.status === 'complete' ? '#95dbb0' : o.status === 'failed' ? colors.enemy : '#c5d5d9' }}>
+        {o.status === 'complete' ? '✓ ' : o.status === 'failed' ? '✗ ' : '○ '}{o.description}
+      </div>)}
+    </details>}
     {match && <div className="px-3 py-1.5 text-[#b3c9ce] border-t border-white/10 text-[10px] leading-4">
       {state.objectives[1]?.description.split(' · reinforcements')[0].replace('Forward spawn: no radio yet: select an APC, press R', 'Forward spawn · APC + R for radio')}
     </div>}
   </section>;
 }
 
-const GameHUD: React.FC<Props> = ({ gameState: state, onChange, onFocus, onSpawn, onStance, onHold, onTogglePause, onExit, onDig, onUnload, onFormation, onToggleDebug, onSetTimeScale }) => {
+const GameHUD: React.FC<Props> = ({ gameState: state, onChange, onFocus, following, onFollow, onSpawn, onStance, onHold, onTogglePause, onExit, onDig, onUnload, onFormation, onToggleDebug, onSetTimeScale }) => {
   const [help, setHelp] = useState(false);
   const [abort, setAbort] = useState(false);
   const muted = useMuted();
@@ -139,7 +148,7 @@ const GameHUD: React.FC<Props> = ({ gameState: state, onChange, onFocus, onSpawn
       <button className={control} onClick={() => setAbort(false)}>Stay</button>
       <button className={`${control} text-[#ffae99]`} onClick={onExit}>Abort mission</button>
     </div>}
-    <SelectedForcePanel state={state} onChange={onChange} onFocus={onFocus} onSpawn={onSpawn}
+    <SelectedForcePanel state={state} following={following} onFollow={onFollow} onChange={onChange} onFocus={onFocus} onSpawn={onSpawn}
       onStance={onStance} onHold={onHold} onDig={onDig} onUnload={onUnload} onFormation={onFormation} />
   </div>;
 };

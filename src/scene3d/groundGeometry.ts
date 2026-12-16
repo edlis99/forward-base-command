@@ -3,13 +3,20 @@ import { TerrainCell, TerrainType } from '../game/types';
 import { MAP_COLS, MAP_ROWS } from '../game/constants';
 import { MapSection } from './mapSections';
 import { SURFACES, surfaceFor } from './groundTextures';
-import { groundHeightAt, hash2, fbm, shoreWetness, wetGroundShare } from './terrainHeight';
+import { groundVertexHeight, hash2, fbm, shoreWetness, smoothShoreShare, wetGroundShare } from './terrainHeight';
 
 const W = MAP_COLS;
 const H = MAP_ROWS;
 
 /** Subdivisions per terrain cell edge. Higher = smoother blends, more verts. */
 const SUB = 2;
+const yardTints = { courtyard: '#aaa28a', garden: '#7d8d54', orchard: '#72854b' };
+const palette = new Map<string, THREE.Color>();
+function tint(hex: string) {
+  let color = palette.get(hex);
+  if (!color) { color = new THREE.Color(hex); palette.set(hex, color); }
+  return color;
+}
 
 /**
  * Ground tint per terrain type. This is the colour of the *soil surface* under
@@ -104,7 +111,8 @@ export function buildGroundGeometry(terrain: TerrainCell[][], section: MapSectio
       let r = 0, g = 0, b = 0;
       // The soil is the land's, mixing into the river bed's by the shore's smooth share (the same one
       // that lowers the ground), so the colours follow the curve of the water's edge, not the cells.
-      const bed = wetGroundShare(terrain, gx, gz);
+      const shareAtVertex = smoothShoreShare(terrain, gx, gz);
+      const bed = wetGroundShare(terrain, gx, gz, shareAtVertex);
       let landW = 0, bedW = 0, roadShare = 0;
       const landCells: Array<[TerrainCell, number]> = [], bedCells: Array<[TerrainCell, number]> = [];
       for (const [c, w] of wts) {
@@ -129,8 +137,8 @@ export function buildGroundGeometry(terrain: TerrainCell[][], section: MapSectio
           const surface = SURFACES.indexOf(surfaceFor(c, regional));
           if (surface < 3) splatA[o + surface] += w;
           else splatB[o + surface - 3] += w;
-          tmp.setStyle(c.yard ? ({ courtyard: '#aaa28a', garden: '#7d8d54', orchard: '#72854b' }[c.yard]) : GROUND_TINT[regional && c.roadName ? 'open' : c.type] ?? '#5c7042');
-          r += tmp.r * w; g += tmp.g * w; b += tmp.b * w;
+          const color = tint(c.yard ? yardTints[c.yard] : GROUND_TINT[regional && c.roadName ? 'open' : c.type] ?? '#5c7042');
+          r += color.r * w; g += color.g * w; b += color.b * w;
         }
       }
 
@@ -138,14 +146,14 @@ export function buildGroundGeometry(terrain: TerrainCell[][], section: MapSectio
       // fading out smoothly with the distance from the shore: shift the texture blend towards wet
       // dirt and tint it damp.
       const band = shoreWetness(terrain, gx, gz, .9), shore = Math.max(0, Math.min(1, (band - .03) / .4)) * (1 - roadShare);
-      const wet = shore * shore * (3 - 2 * shore) * (.72 + .28 * fbm(gx * .4 + 3, gz * .4 + 9));
+      const wet = !shore ? 0 : shore * shore * (3 - 2 * shore) * (.72 + .28 * fbm(gx * .4 + 3, gz * .4 + 9));
       if (wet > .01) {
         for (let k = 0; k < 3; k++) { splatA[o + k] *= 1 - wet * .55; splatB[o + k] *= 1 - wet * .55; }
         splatB[o] += wet * .55;
         tmp.setRGB(r, g, b).lerp(bank, wet * .45); r = tmp.r; g = tmp.g; b = tmp.b;
       }
 
-      const height = groundHeightAt(terrain, gx, gz);
+      const height = groundVertexHeight(terrain, gx, gz, shareAtVertex, bed);
 
       positions[o] = gx;
       uvs[(j * nx + i) * 2] = gx;
@@ -166,13 +174,18 @@ export function buildGroundGeometry(terrain: TerrainCell[][], section: MapSectio
     }
   }
 
-  const indices: number[] = [];
+  const indices = vertCount > 65535 ? new Uint32Array((nz - 1) * (nx - 1) * 6) : new Uint16Array((nz - 1) * (nx - 1) * 6);
+  let k = 0;
   for (let j = 0; j < nz - 1; j++) {
     for (let i = 0; i < nx - 1; i++) {
       const a = j * nx + i, bb = a + 1, c = a + nx, d = c + 1;
       // Alternate diagonal per quad so triangulation isn't visually regular.
-      if ((i + j) % 2 === 0) { indices.push(a, c, bb, bb, c, d); }
-      else { indices.push(a, c, d, a, d, bb); }
+      indices[k++] = a; indices[k++] = c;
+      if ((i + j) % 2 === 0) {
+        indices[k++] = bb; indices[k++] = bb; indices[k++] = c; indices[k++] = d;
+      } else {
+        indices[k++] = d; indices[k++] = a; indices[k++] = d; indices[k++] = bb;
+      }
     }
   }
 
@@ -182,7 +195,7 @@ export function buildGroundGeometry(terrain: TerrainCell[][], section: MapSectio
   geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geo.setAttribute('splatA', new THREE.BufferAttribute(splatA, 3));
   geo.setAttribute('splatB', new THREE.BufferAttribute(splatB, 3));
-  geo.setIndex(indices);
+  geo.setIndex(new THREE.BufferAttribute(indices, 1));
   geo.computeVertexNormals();
   return geo;
 }

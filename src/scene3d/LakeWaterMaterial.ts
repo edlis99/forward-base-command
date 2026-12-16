@@ -15,6 +15,8 @@ export function useLakeWaterMaterial(): THREE.MeshPhysicalMaterial {
   const maps = useLoader(THREE.TextureLoader, LAKE_NORMAL_URLS);
   const material = useMemo(() => {
     maps.forEach(texture => {
+      if (texture.wrapS === THREE.RepeatWrapping && texture.wrapT === THREE.RepeatWrapping &&
+          texture.anisotropy === 8 && texture.colorSpace === THREE.NoColorSpace) return;
       texture.wrapS = THREE.RepeatWrapping;
       texture.wrapT = THREE.RepeatWrapping;
       texture.minFilter = THREE.LinearMipmapLinearFilter;

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Crosshair, Footprints, Shield, Truck, Users, Minus, Plus, LocateFixed, ChevronRight } from 'lucide-react';
+import { Crosshair, Video, Footprints, Shield, Truck, Users, Minus, Plus, LocateFixed, ChevronRight } from 'lucide-react';
 import { GameState, Unit, UnitType, Stance, FormationType, Position } from '../game/types';
 import { forcePanelHeight } from './forceLayout';
 import { UNIT_STATS } from '../game/constants';
@@ -18,6 +18,8 @@ interface Props {
   state: GameState;
   onChange: () => void;
   onFocus: (pos: Position) => void;
+  following: boolean;
+  onFollow: () => void;
   onSpawn: (type: UnitType) => void;
   onStance: (s: Stance) => void;
   onHold: () => void;
@@ -25,7 +27,7 @@ interface Props {
   onUnload: () => void;
   onFormation: (f: FormationType | null) => void;
 }
-export function SelectedForcePanel({ state, onChange, onFocus, onSpawn, onStance, onHold, onDig, onUnload, onFormation }: Props) {
+export function SelectedForcePanel({ state, onChange, onFocus, following, onFollow, onSpawn, onStance, onHold, onDig, onUnload, onFormation }: Props) {
   const selected = selectedUnits(state), roster = selectionRoster(state);
   const pool = state.reinforcementBudget + (state.mission.rewardKills ? state.rewardCP : 0);
   const mutate = (fn: () => void) => { fn(); onChange(); };
@@ -43,7 +45,7 @@ export function SelectedForcePanel({ state, onChange, onFocus, onSpawn, onStance
     </span>
   ) : (
       <details className="relative">
-        <summary className={`${button} cursor-pointer list-none`}>Reinforcements · {Math.floor(pool)} CP</summary>
+        <summary className={`${button} cursor-pointer list-none`}><span className="hidden md:inline">Reinforcements · </span>{Math.floor(pool)} CP</summary>
         <div className="absolute bottom-8 right-0 flex gap-2 p-3 bg-[#14241f] border border-[#637461] rounded shadow-xl">
           {TYPES.map(({ type, label }) => <button key={type} className={button} title={label} disabled={pool < UNIT_STATS[type].cost || state.gameOver} onClick={() => onSpawn(type)}>{factionFor(state, 'player').units[type]} · {UNIT_STATS[type].cost}</button>)}
         </div>
@@ -51,14 +53,18 @@ export function SelectedForcePanel({ state, onChange, onFocus, onSpawn, onStance
   );
   return <section aria-label="Selected force" style={{ height: forcePanelHeight(state) }}
     className="pointer-events-auto absolute bottom-0 inset-x-0 border-t border-[#547078] bg-[#0b181ced] text-[#cbdedf] font-mono text-[11px] shadow-[0_-4px_20px_#0003]">
-    <div className={`flex items-center gap-2 sm:gap-3 px-3 ${roster.length ? 'h-9 border-b border-[#34464c]' : 'h-full'}`}>
+    <div className={`flex items-center gap-1 sm:gap-3 px-2 sm:px-3 ${roster.length ? 'h-9 border-b border-[#34464c]' : 'h-full'}`}>
       <button className={`${button} flex items-center gap-2 text-[#b5e7f7]`} disabled={!available.length} onClick={() => select(available)} title="Select all available units (Ctrl+A)">
-        <Users size={15} />All forces <b>{available.length}</b>
+        <Users size={15} /><span className={roster.length ? 'hidden sm:inline' : ''}>All forces</span> <b>{available.length}</b>
       </button>
       {roster.length ? <>
         <strong className="text-xs text-[#e2f0e7] whitespace-nowrap" aria-live="polite">{selected.length} SELECTED</strong>
         <span className="hidden lg:inline text-[#93acb6]">{roster.length} in roster</span>
         <button className={button} disabled={!selected.length} onClick={() => focus(selected)} aria-label="Focus selection" title="Focus selected units (Home)"><LocateFixed size={14} /></button>
+        <button className={`${button} flex gap-1.5 items-center aria-pressed:bg-[#4b3b22] aria-pressed:text-[#ffda98] aria-pressed:border-[#f1c47b]`}
+          aria-label="Follow selection" title="Follow selection (Z) · pan to release" onClick={onFollow} aria-pressed={following} disabled={!selected.length}>
+          <Video size={14} /><span className="hidden sm:inline">{following ? 'Following' : 'Follow'} [Z]</span>
+        </button>
         <button className={button} onClick={() => select([])} title="Clear selection (Esc)">Clear</button>
       </> : <>
         <div className="flex gap-2 overflow-x-auto">

@@ -1,3 +1,4 @@
+import { prepareColourMap } from './materials';
 import { useEffect, useMemo, useRef } from 'react';
 import { useLoader } from '@react-three/fiber';
 import * as THREE from 'three';
@@ -127,10 +128,7 @@ function BuildingBatches({ parts }: { parts: Parts }) {
     '/assets/buildings/roof_corrugated.jpg',
   ]);
   const textures = useMemo(() => {
-    images.forEach(t => {
-      t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping;
-      t.anisotropy = 4; t.needsUpdate = true;
-    });
+    images.forEach(t => prepareColourMap(t, true, 4));
     return { timber: images[0], weathered: images[1], brick: images[2], plaster: neutralTexture(images[3]),
       clay: images[4], slate: images[5], metal: images[6] } as Record<Exclude<Finish, 'plain'>, THREE.Texture>;
   }, [images]);

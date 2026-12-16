@@ -15,6 +15,7 @@ const imagePaths: ReadonlyArray<readonly [string, number]> = [
   ['assets/buildings/roof_corrugated.jpg', 700],
   ['assets/nature/shrub/Textures/shrub_foliage.png', 640],
   ['assets/nature/grass/Textures/grass_blades.png', 720],
+  ['assets/nature/grass/Textures/grass_card.png', 151],
   // These species-specific leaf and bark maps are also consumed by useLoader
   // in VolumetricTrees. Decode them before entering combat.
   ['assets/nature/pine/Textures/pine_bark.png', 390],

@@ -31,6 +31,9 @@ export default function StartupGate({ onLinked, onReady }: { onLinked: () => voi
     }, 100);
     return () => { live = false; clearTimeout(wait); };
   }, [store]);
-  useFrame(() => { if (++frames.current === READY_AFTER_FRAMES) ready.current?.(); });
+  useFrame(({ gl }) => {
+    if (frames.current >= READY_AFTER_FRAMES || !(Number(gl.domElement.dataset.terrainSections) > 0)) return;
+    if (++frames.current === READY_AFTER_FRAMES) ready.current?.();
+  });
   return null;
 }

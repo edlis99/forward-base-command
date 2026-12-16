@@ -8,12 +8,9 @@ import { COVER_UV, meshHeight, ROAD_CLEARING, roadCell, trampleMap, TUFTS_ORDER 
 import { roadEdgeAt } from './roadMaterial';
 import { ambienceUniforms } from './ambienceUniforms';
 import { viewFocus } from './viewFocus';
+import { grassPatch, grassLimit } from './grassPatch';
 
 const CARD = `${import.meta.env.BASE_URL}assets/nature/grass/Textures/grass_card.png`;
-/** Tufts show below this camera height (cells), fully from the lower one. */
-const SHOW_BELOW = 14, FULL_BELOW = 9;
-/** Most tufts drawn at once. */
-const MAX_TUFTS = 52000;
 
 /**
  * Meadow tufts, per cell: count (at the closest zoom) and height range in
@@ -103,7 +100,8 @@ function tuftGeometry() {
  * and as the camera climbs, so moving the patch never pops. Positions are
  * hashed per cell, so a tuft stays where it grew when the patch moves on.
  */
-function Tufts({ terrain }: { terrain: TerrainCell[][] }) {
+function Tufts({ terrain, highQuality }: { terrain: TerrainCell[][]; highQuality: boolean }) {
+  const capacity = grassLimit(highQuality);
   const { camera } = useThree();
   const card = useLoader(THREE.TextureLoader, CARD);
   const geometry = useMemo(tuftGeometry, []);
@@ -153,14 +151,14 @@ function Tufts({ terrain }: { terrain: TerrainCell[][] }) {
   }, [card, uniforms]);
   useEffect(() => () => { material.map?.dispose(); material.dispose(); geometry.dispose(); }, [material, geometry]);
   const mesh = useMemo(() => {
-    geometry.setAttribute('aDry', new THREE.InstancedBufferAttribute(new Float32Array(MAX_TUFTS), 1));
-    const im = new THREE.InstancedMesh(geometry, material, MAX_TUFTS);
+    geometry.setAttribute('aDry', new THREE.InstancedBufferAttribute(new Float32Array(capacity), 1));
+    const im = new THREE.InstancedMesh(geometry, material, capacity);
     im.count = 0; im.frustumCulled = false; im.receiveShadow = true; im.castShadow = false;
     im.renderOrder = TUFTS_ORDER;
     im.raycast = () => null;
     im.setColorAt(0, new THREE.Color(1, 1, 1));
     return im;
-  }, [geometry, material]);
+  }, [geometry, material, capacity]);
   useEffect(() => () => { mesh.dispose(); }, [mesh]);
   const patch = useRef({ x: NaN, z: NaN, r: 0, density: 0 });
   const colour = useMemo(() => new THREE.Color(), []);
@@ -171,14 +169,14 @@ function Tufts({ terrain }: { terrain: TerrainCell[][] }) {
     let n = 0;
     const x0 = Math.max(0, Math.floor(cx - r)), x1 = Math.min(MAP_COLS - 1, Math.ceil(cx + r));
     const z0 = Math.max(0, Math.floor(cz - r)), z1 = Math.min(MAP_ROWS - 1, Math.ceil(cz + r));
-    for (let z = z0; z <= z1 && n < MAX_TUFTS; z++) for (let x = x0; x <= x1 && n < MAX_TUFTS; x++) {
+    for (let z = z0; z <= z1 && n < capacity; z++) for (let x = x0; x <= x1 && n < capacity; x++) {
       if (Math.hypot(x + .5 - cx, z + .5 - cz) > r + .8) continue;
       const cell = terrain[z]?.[x], kind = tuftsFor(cell), onRoadCell = !!cell?.roadName;
       if (!kind) continue;
       // Clumpy: some patches thick, some thin.
       const patchiness = .45 + fbm(x * .23 + 5.1, z * .23 + 1.7) * 1.1;
       const count = Math.round(kind.count * density * patchiness);
-      for (let k = 0; k < count && n < MAX_TUFTS; k++) {
+      for (let k = 0; k < count && n < capacity; k++) {
         const px = x + hash2(x * 7.13 + k * 1.31, z * 3.71 + k * .77), pz = z + hash2(x * 2.27 + k * .93, z * 5.19 + k * 1.57);
         // Nothing on the drawn road or its shoulder (a tuft is a few metres across).
         if (onRoadCell && roadEdgeAt(px, pz) > -ROAD_CLEARING - .03) continue;
@@ -198,22 +196,26 @@ function Tufts({ terrain }: { terrain: TerrainCell[][] }) {
       }
     }
     mesh.count = n;
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    dryness.needsUpdate = true;
+    if (n) {
+      for (const attr of [mesh.instanceMatrix, mesh.instanceColor, dryness]) {
+        if (!attr) continue;
+        attr.clearUpdateRanges();
+        attr.addUpdateRange(0, n * attr.itemSize);
+        attr.needsUpdate = true;
+      }
+    }
   };
 
   useFrame(() => {
     // Where the tactical camera looks on the ground, and how close it is.
-    const h = camera.position.y, { x: cx, z: cz } = viewFocus(camera, focus.current);
-    const fade = 1 - THREE.MathUtils.smoothstep(h, FULL_BELOW, SHOW_BELOW);
+    const h = camera.position.y - (camera.userData.focusY ?? 0);
+    const { x: cx, z: cz } = viewFocus(camera, focus.current);
+    const { fade, r, density } = grassPatch(highQuality, h);
     uniforms.uFade.value = fade;
     mesh.visible = fade > 0;
     if (fade <= 0) return;
-    // Thinner further out: tufts are smaller on screen there and the ground texture carries them.
-    const r = Math.min(20, Math.max(7, h * 1.35 + 3)), density = Math.min(1, Math.max(.22, (6 / Math.max(h, 1)) ** 2));
     const p = patch.current;
-    if (!(Math.hypot(cx - p.x, cz - p.z) < r * .18 && Math.abs(r - p.r) < r * .15)) {
+    if (!(Math.hypot(cx - p.x, cz - p.z) < r * .18 && Math.abs(r - p.r) < r * .15 && Math.abs(density - p.density) < density * .3)) {
       patch.current = { x: cx, z: cz, r, density };
       rebuild(cx, cz, r, density);
       uniforms.uCentre.value.set(cx, cz); uniforms.uRadius.value = r;
@@ -223,6 +225,7 @@ function Tufts({ terrain }: { terrain: TerrainCell[][] }) {
 }
 
 export function GrassField({ terrain, highQuality }: { terrain: TerrainCell[][]; highQuality: boolean }) {
-  if (!highQuality) return null;
-  return <Suspense fallback={null}><Tufts terrain={terrain} /></Suspense>;
+  return <Suspense fallback={null}>
+    <Tufts key={highQuality ? 'high' : 'standard'} terrain={terrain} highQuality={highQuality} />
+  </Suspense>;
 }

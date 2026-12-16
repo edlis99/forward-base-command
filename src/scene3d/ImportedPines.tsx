@@ -83,7 +83,7 @@ function PinePart({ trees, geometry, material, width, height }: {
   }, [trees, width, height]);
   // Needles cast shadows too, cut out sprig by sprig (these pines are only used on High graphics).
   return <instancedMesh ref={ref} args={[geometry, material, trees.length]}
-    castShadow receiveShadow={false} frustumCulled raycast={() => null} dispose={null} />;
+    castShadow receiveShadow={false} frustumCulled raycast={() => null} />;
 }
 function LoadedPines({ trees, materials }: {
   trees: TreePlacement[];

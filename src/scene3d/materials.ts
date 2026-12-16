@@ -15,3 +15,17 @@ export function makeGrainTexture(repeat = 1) {
   tex.needsUpdate = true; return tex;
 }
 
+
+// R3F returns the same Texture object for each useLoader consumer. Setting
+// needsUpdate on every mounted section re-uploads the entire image and its
+// mip chain. A new WebGL context uploads a cached texture on its first use.
+export function prepareColourMap(texture: THREE.Texture, repeat: boolean, anisotropy: number, flipY = true) {
+  const edge = repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
+  if (texture.wrapS === edge && texture.wrapT === edge && texture.anisotropy === anisotropy &&
+      texture.colorSpace === THREE.SRGBColorSpace && texture.flipY === flipY) return;
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.wrapS = texture.wrapT = edge;
+  texture.flipY = flipY;
+  texture.anisotropy = anisotropy;
+  texture.needsUpdate = true;
+}

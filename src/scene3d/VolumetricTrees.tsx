@@ -1,13 +1,14 @@
+import { prepareColourMap } from './materials';
 import React, { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useFrame, useLoader, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { canopyMaterial } from './canopyReveal';
-import { distCrown, forestGeometry, type ForestSpecies, type ForestDetail } from './ForestMeshes';
+import { boughTexture, distCrown, middleTree, forestGeometry, type ForestSpecies, type ForestDetail } from './ForestMeshes';
 import { ImportedPines } from './ImportedPines';
 import { viewFocus } from './viewFocus';
 import { distribute, speciesOrder, treeMatrix, treeTint, type TreePlacement } from './treePlacement';
 import { drawInShadowPassOnly, shadowOnlyMaterial } from './shadowOnly';
-import { useDistForest } from './viewLod';
+import { useCloseMode, useDistForest } from './viewLod';
 
 export type { TreePlacement } from './treePlacement';
 export type TreeSpecies = ForestSpecies;
@@ -32,12 +33,8 @@ function useForestMaterials(): Materials {
     const materials = {} as Materials;
     speciesOrder.forEach((species, index) => {
       const bark = textures[index * 2], foliage = textures[index * 2 + 1];
-      bark.colorSpace = THREE.SRGBColorSpace;
-      bark.wrapS = bark.wrapT = THREE.RepeatWrapping;
-      bark.anisotropy = 8; bark.needsUpdate = true;
-      foliage.colorSpace = THREE.SRGBColorSpace;
-      foliage.wrapS = foliage.wrapT = THREE.ClampToEdgeWrapping;
-      foliage.anisotropy = 8; foliage.needsUpdate = true;
+      prepareColourMap(bark, true, 8);
+      prepareColourMap(foliage, false, 8);
       const wood = new THREE.MeshStandardMaterial({
         map: bark, bumpMap: bark, bumpScale: .014, roughness: .96, metalness: 0,
         side: THREE.FrontSide, vertexColors: true,
@@ -65,6 +62,8 @@ function useForestMaterials(): Materials {
   return result;
 }
 
+// The shared geometry and material are constructor arguments, not children.
+// Let R3F dispose the mesh itself to release the per-section instance buffers.
 function InstanceGeometry({ trees, geometry, material, wood, casts }: {
   trees: TreePlacement[];
   geometry: THREE.BufferGeometry;
@@ -91,7 +90,7 @@ function InstanceGeometry({ trees, geometry, material, wood, casts }: {
   }, [trees, wood]);
   if (!trees.length) return null;
   return <instancedMesh ref={mesh} args={[geometry, material, trees.length]}
-    castShadow={casts} receiveShadow={false} frustumCulled raycast={() => null} dispose={null} />;
+    castShadow={casts} receiveShadow={false} frustumCulled raycast={() => null} />;
 }
 
 /**
@@ -112,8 +111,14 @@ function CrownShadows({ trees, geometry }: { trees: TreePlacement[]; geometry: T
   }, [trees]);
   if (!trees.length) return null;
   return <instancedMesh ref={mesh} args={[geometry, shadowOnlyMaterial, trees.length]}
-    castShadow receiveShadow={false} frustumCulled raycast={() => null} dispose={null} />;
+    castShadow receiveShadow={false} frustumCulled raycast={() => null} />;
 }
+
+const middleMaterial = canopyMaterial();
+middleMaterial.map = boughTexture();
+middleMaterial.vertexColors = true;
+middleMaterial.emissive.set('#324937');
+middleMaterial.emissiveIntensity = .1;
 
 function MeshBatch({ species, detail, variant, trees, materials, leafShadows }: {
   species: ForestSpecies;
@@ -142,6 +147,7 @@ function LoadedForest({ pine, broadleaf, highQuality }: {
   // Zoomed far out the whole map's trees are drawn by one light layer (DistForest.tsx), and these meshes are
   // hidden. A section that comes into view then builds none of them until the trees are wanted again.
   const dist = useDistForest();
+  const close = useCloseMode();
   const [wanted, setWanted] = useState(!dist);
   if (!dist && !wanted) setWanted(true);
   const [nearKeys, setNearKeys] = useState<string[]>([]);
@@ -151,7 +157,7 @@ function LoadedForest({ pine, broadleaf, highQuality }: {
   const checkTimer = useRef(0), focus = useRef({ x: 0, z: 0 });
   const lastKeys = useRef('');
   useFrame((_, delta) => {
-    if (dist) return;
+    if (dist || !close) return;
     checkTimer.current += Math.min(.1, delta);
     if (checkTimer.current < .8) return;
     checkTimer.current = 0;
@@ -178,7 +184,7 @@ function LoadedForest({ pine, broadleaf, highQuality }: {
     for (const species of speciesOrder) {
       const far: TreePlacement[] = [], near: [TreePlacement[], TreePlacement[]] = [[], []];
       for (const { tree, key } of groups[species]) {
-        if (nearSet.has(key)) near[tree.rank < .5 ? 0 : 1].push(tree);
+        if (close && nearSet.has(key)) near[tree.rank < .5 ? 0 : 1].push(tree);
         else far.push(tree);
       }
       results.push({ species, detail: 'far', variant: 0, trees: far });
@@ -186,7 +192,7 @@ function LoadedForest({ pine, broadleaf, highQuality }: {
       results.push({ species, detail: 'near', variant: 1, trees: near[1] });
     }
     return results;
-  }, [groups, nearKeys]);
+  }, [groups, nearKeys, close]);
   const importSet = useMemo(() => new Set(importKeys), [importKeys]);
   const isImported = (tree: TreePlacement) => groups.pine.some(({ tree: t, key }) => t === tree && importSet.has(key));
   const nearPines = batches.filter(batch => batch.species === 'pine' && batch.detail === 'near')
@@ -202,7 +208,11 @@ function LoadedForest({ pine, broadleaf, highQuality }: {
   if (!wanted) return null;
   return <group name="botanical-3d-forest-with-branch-meshes" visible={!dist}>
     {drawn.filter(batch => batch.trees.length > 0)
-      .map(batch =>
+      .map(batch => !close ?
+        <group key={batch.species}>
+          <InstanceGeometry geometry={middleTree(batch.species)} material={middleMaterial} trees={batch.trees} wood={false} casts={false} />
+          {highQuality && <CrownShadows geometry={distCrown(batch.species)} trees={batch.trees} />}
+        </group> :
         <MeshBatch key={`${batch.species}-${batch.detail}-${batch.variant}`}
           {...batch} materials={materials[batch.species]} leafShadows={highQuality} />)}
     {/* Only the nearest pines use the actual licensed 3D OBJ; the rest of the

@@ -10,3 +10,18 @@ export function mapSections(width = MAP_COLS, height = MAP_ROWS): MapSection[] {
   return sections;
 }
 export const MAP_SECTIONS = mapSections();
+
+/** Keep a small strip of recently visited sections mounted, but hidden.
+ * A short camera reversal can then reuse road textures and ground buffers.
+ * A teleport or a jump to the overview discards the old strip entirely. */
+export function retainSections(next: MapSection[], previous: MapSection[]) {
+  const active = new Set(next);
+  if (!next.length || next.length > 24 || !previous.some(section => active.has(section))) return next;
+  const mounted = next.slice();
+  for (const section of previous) {
+    if (active.has(section)) continue;
+    mounted.push(section);
+    if (mounted.length === next.length + 4) break;
+  }
+  return mounted;
+}

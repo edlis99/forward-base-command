@@ -7,7 +7,7 @@ import {
   handleRightClickWorld, updateCommandPreview, clearCommandPreview,
 } from '../game/engine';
 import { cellCoverScore, cellConcealmentScore, cellTacticalScore, scoreToColor } from '../game/tactical';
-import { GroundSurface, WaterSheet, GrassTufts, GroundDetail, ShoreReeds } from './GroundSurface';
+import { GroundSurface, WaterSheet, GroundDetail, ShoreReeds } from './GroundSurface';
 import { Bridges } from './Bridges';
 import { GrassField } from './GrassField';
 import type { GrassLayers } from './grassLayers';
@@ -16,7 +16,7 @@ import { OuterGround } from './OuterGround';
 import { TrackMarks } from './TrackMarks';
 import { RoadFurniture } from './RoadFurniture';
 import { Roadside } from './Roadside';
-import { MAP_SECTIONS, MapSection } from './mapSections';
+import { MAP_SECTIONS, MapSection, retainSections } from './mapSections';
 import { meshHeight } from './groundCover';
 import { forcePanelHeight } from '../components/forceLayout';
 import { CampaignMap } from '../components/CampaignMap';
@@ -35,7 +35,7 @@ import { RealisticVegetation } from './RealisticVegetation';
 import { refitInstances } from './instanceBounds';
 import { foliageMaterial } from './foliageMaterial';
 import { BUSH_FAR, BUSH_NEAR } from './bushGeometry';
-import { useCloseMode, getPixelsPerCell } from './viewLod';
+import { useCloseMode, getPixelsPerCell, resetViewLod } from './viewLod';
 import { ViewLodDriver } from './ViewLodDriver';
 import { DistForest } from './DistForest';
 import { readGraphics, saveGraphics } from './graphicsPreference';
@@ -49,6 +49,7 @@ import { EffectsLayer } from './CombatFx';
 import { factionFor } from '../game/factions';
 import { FactionUnitModel, TacticalModel } from './FactionModels';
 import { setAnimationStep } from './animationClock';
+import { approachFormation, followBounds } from './selectionCamera';
 import { BattleFrame, drawPose } from './battleFrame';
 import { coverLabel, isOccupyableCover, coverState, unitStatus } from '../game/cover';
 import { controllable, selectUnits } from '../game/selection';
@@ -124,7 +125,12 @@ const TerrainMesh = React.memo(function TerrainMesh({ terrain, regional, highQua
   const matrix = useMemo(() => new THREE.Matrix4(), []);
   const boxes = useMemo(() => MAP_SECTIONS.map(s => new THREE.Box3(
     new THREE.Vector3(s.x - 8, -5, s.y - 8), new THREE.Vector3(s.x + s.width + 8, 7, s.y + s.height + 8))), []);
-  const [visible, setVisible] = useState<MapSection[]>([]);
+  const [tiles, setTiles] = useState(() => ({ active: new Set<MapSection>(), mounted: [] as MapSection[] }));
+  // A queued React update can take several frames to commit. Tell the
+  // loading screen only about tiles that actually have mounted.
+  React.useLayoutEffect(() => {
+    gl.domElement.dataset.terrainSections = String(tiles.active.size);
+  }, [tiles, gl]);
   const previous = useRef('');
   const previousView = useMemo(() => new THREE.Matrix4(), []);
   // The High setting's grass layers, drawn by each section on its own ground triangles.
@@ -137,15 +143,17 @@ const TerrainMesh = React.memo(function TerrainMesh({ terrain, regional, highQua
     const next = MAP_SECTIONS.filter((_, i) => frustum.intersectsBox(boxes[i]));
     const key = next.map(s => s.id).join('|');
     if (key !== previous.current) {
-      previous.current = key; setVisible(next);
-      gl.domElement.dataset.terrainSections = String(next.length);
+      previous.current = key;
+      setTiles(prev => ({ active: new Set(next), mounted: retainSections(next, prev.mounted) }));
     }
   }, -1);
   return <group>
     <mesh position={[W / 2, -10, H / 2]} receiveShadow raycast={() => null}>
       <boxGeometry args={[W, 14, H]} /><meshStandardMaterial color="#6f6450" />
     </mesh>
-    {visible.map(section => <TerrainSection key={section.id} terrain={terrain} regional={regional} section={section} highQuality={highQuality} shells={shells} />)}
+    {tiles.mounted.map(section => <group key={section.id} visible={tiles.active.has(section)}>
+      <TerrainSection terrain={terrain} regional={regional} section={section} highQuality={highQuality} shells={shells} />
+    </group>)}
   </group>;
 });
 
@@ -170,8 +178,6 @@ const TerrainSection = React.memo(function TerrainSection({ terrain, regional, s
       <GroundSurface terrain={terrain} section={section} regional={regional} shells={shells} />
       <WaterSheet terrain={terrain} section={section} />
       <Bridges terrain={terrain} section={section} />
-      {/* Simple tall-grass blades; on High the layered grass and its tufts draw the meadows instead. */}
-      {!highQuality && <GrassTufts terrain={terrain} section={section} />}
       <ShoreReeds terrain={terrain} section={section} />
       <GroundDetail terrain={terrain} section={section} />
       {Object.entries(groups).map(([type, g]) => (
@@ -438,15 +444,16 @@ function HedgerowInstances({ terrain, section }: { terrain: TerrainCell[][]; sec
     if (!ref.current) return;
     const tmp = new THREE.Object3D();
     const col = new THREE.Color();
-    const base = new THREE.Color('#5d7b42');
+    const base = new THREE.Color('#638052');
     for (let i = 0; i < bushes.length; i++) {
       const b = bushes[i];
       tmp.position.set(b.x, groundHeightAt(terrain, b.x, b.z) + b.sy * 0.5, b.z);
-      tmp.scale.set(b.sx, b.sy, b.sz);
+      tmp.scale.set(b.sx * .91, b.sy * (.74 + .28 * Math.sin(b.rot * 3)), b.sz * .91);
       tmp.rotation.y = b.rot;
       tmp.updateMatrix();
       ref.current.setMatrixAt(i, tmp.matrix);
-      col.copy(base).multiplyScalar(b.tint);
+      col.copy(base).multiplyScalar(b.tint * (1 + .14 * Math.cos(b.rot)));
+      col.r *= 1 + .16 * Math.sin(2 * b.rot);
       ref.current.setColorAt(i, col);
     }
     refitInstances(ref.current);
@@ -1392,6 +1399,7 @@ function CameraRig({ inputRef, gameStateRef, inset }: { inset: number; inputRef:
   const targetRef = useRef({ x: players.reduce((n, u) => n + u.pos.x / S, 0) / (players.length || 1), z: players.reduce((n, u) => n + u.pos.y / S, 0) / (players.length || 1) });
   // The wheel sets where the zoom is going; the camera glides there.
   const distRef = useRef(32), zoomTo = useRef(32);
+  const tracking = useRef(false);
   // Zooming in closes on the ground point under the cursor.
   const anchorRef = useRef<{ x: number; z: number } | null>(null);
   const raycaster = useMemo(() => new THREE.Raycaster(), []), ndc = useMemo(() => new THREE.Vector2(), []);
@@ -1404,7 +1412,7 @@ function CameraRig({ inputRef, gameStateRef, inset }: { inset: number; inputRef:
       const factor = Math.exp(Math.max(-300, Math.min(300, e.deltaY)) * .0015);
       const next = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoomTo.current * factor));
       anchorRef.current = null;
-      if (next < zoomTo.current) {
+      if (next < zoomTo.current && !inputRef.current.followSelection) {
         // The ground point under the cursor: a ray from the camera through it
         // onto the ground level of the view (right after a pan as well).
         const badge = e.target instanceof Element ? e.target.closest<HTMLElement>('[data-unit-badge]') : null;
@@ -1426,9 +1434,21 @@ function CameraRig({ inputRef, gameStateRef, inset }: { inset: number; inputRef:
     };
     window.addEventListener('wheel', onWheel);
     return () => window.removeEventListener('wheel', onWheel);
-  }, [camera, raycaster, ndc, gl, gameStateRef]);
+  }, [camera, raycaster, ndc, gl, gameStateRef, inputRef]);
   useFrame((_, dt) => {
     const keys = inputRef.current.keys;
+    const followed = followBounds(inputRef.current, gameStateRef.current.units);
+    if (followed) {
+      anchorRef.current = null;
+      if (!tracking.current) {
+        const available = Math.max(.3, Math.min(1, size.width / size.height, (size.height - inset - 44) / size.height));
+        zoomTo.current = Math.min(MAX_ZOOM, Math.max(5.5, (followed.span + 2.4) * 1.48 / available));
+      }
+      approachFormation(targetRef.current, followed, distRef.current, dt);
+    } else if (tracking.current) {
+      zoomTo.current = distRef.current;
+    }
+    tracking.current = !!followed;
     const focus = inputRef.current.cameraFocus;
     if (focus) { targetRef.current = { x: focus.x / S, z: focus.y / S }; anchorRef.current = null; delete inputRef.current.cameraFocus; }
     // Glide towards the wheel's zoom; while closing in, keep the cursor's ground point under it.
@@ -1556,7 +1576,7 @@ function SunLight({ mapSize }: { mapSize: number }) {
       <directionalLight
         ref={ref}
         position={[W / 2 + 120, 190, H / 2 + 90]}
-        intensity={2.5} color="#ffe8c6"
+        intensity={2.28} color="#ffefd8"
         castShadow
         shadow-mapSize-width={mapSize} shadow-mapSize-height={mapSize}
         shadow-bias={-0.0003} shadow-normalBias={0.02}
@@ -1589,8 +1609,12 @@ function TerrainReadout({ gameStateRef, inputRef }: Pick<SceneProps, 'gameStateR
 // ---------- Scene root ----------
 const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, inputRef, onChange, onReady, running }) => {
   const terrain = gameStateRef.current.terrain;
-  // Shared height sampler used by every layer that only holds a gameStateRef.
-  setActiveTerrain(terrain);
+  // Release the previous board and its per-terrain caches on exit. Each
+  // match starts at the initial camera distance even after a close-up.
+  React.useLayoutEffect(() => {
+    setActiveTerrain(terrain);
+    return () => { setActiveTerrain(undefined); resetViewLod(); };
+  }, [terrain]);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const [highQuality, setHighQuality] = useState(readGraphics);
   // The step the quality governor has taken High down by (0: none), when frames are slow (qualityGovernor.ts).
@@ -1626,13 +1650,13 @@ const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, input
           <Sky distance={3600} sunPosition={[SUN_DIR[0], SUN_DIR[1], SUN_DIR[2]]} turbidity={7} rayleigh={1.1} mieCoefficient={0.006} mieDirectionalG={0.86} />
         </group>
         {/* Sky/bounce fill: enough to keep shade readable, low enough that shapes have form */}
-        <hemisphereLight args={['#d4e2ea', '#4f5a3b', 0.55]} />
-        <ambientLight intensity={0.12} />
+        <hemisphereLight args={['#d2e4fa', '#817963', 0.83]} />
+        <ambientLight intensity={0.17} />
         {/* Shadows follow the camera across the expanded region. */}
         <SunLight key={mapSize} mapSize={mapSize} />
 
         {/* Cool counter-light from the opposite side to lift shadow interiors */}
-        <directionalLight position={[-50, 40, -35]} intensity={0.25} color="#9fb6c8" />
+        <directionalLight position={[-50, 40, -35]} intensity={0.34} color="#abc2d9" />
 
         <BattleDriver gameStateRef={gameStateRef} inputRef={inputRef} running={running} />
         <UnitBadgePositions inset={inset} gameStateRef={gameStateRef} elements={unitBadges} />

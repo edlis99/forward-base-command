@@ -1,3 +1,4 @@
+import { prepareColourMap } from './materials';
 import React, { Suspense, useEffect, useMemo, useRef } from 'react';
 import { useFrame, useLoader, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
@@ -45,9 +46,7 @@ function ImportedUnderstory({ layout, highQuality }: {
     `${ROOT}/grass/Textures/grass_blades.png`,
   ]);
   const mats = useMemo(() => {
-    [shrubTex, grassTex].forEach(t => {
-      t.flipY = false; t.colorSpace = THREE.SRGBColorSpace; t.needsUpdate = true;
-    });
+    [shrubTex, grassTex].forEach(t => prepareColourMap(t, false, 1, false));
     return {
       shrub: new THREE.MeshStandardMaterial({ map: shrubTex, alphaTest: .4, side: THREE.DoubleSide, roughness: 1 }),
       grass: new THREE.MeshStandardMaterial({ map: grassTex, alphaTest: .4, side: THREE.DoubleSide, roughness: 1 }),
