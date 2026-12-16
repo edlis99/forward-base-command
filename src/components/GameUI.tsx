@@ -31,6 +31,7 @@ const nextPaint = () => new Promise<void>(resolve => {
 });
 
 const GameUI: React.FC = () => {
+  const [battleId, setBattleId] = useState(0);
   const [phase, setPhase] = useState<Phase>('briefing');
   const [mission, setMission] = useState<MissionDef | null>(null);
   const [playerFaction, setPlayerFaction] = useState<FactionId>('aster');
@@ -59,6 +60,7 @@ const GameUI: React.FC = () => {
       setLoadStage(null); // a failed build must not leave the player behind the loading screen
       throw error;
     }
+    setBattleId(id => id + 1);
     setPhase('combat');
     triggerHudUpdate();
   }, [triggerHudUpdate]);
@@ -202,6 +204,7 @@ const GameUI: React.FC = () => {
   return (
     <div className="relative w-full h-screen overflow-hidden" style={{ background: '#0d1110', '--hud-bottom': `${forcePanelHeight(gameStateRef.current)}px` } as React.CSSProperties}>
       <Scene3D
+        key={battleId}
         gameStateRef={gameStateRef as React.MutableRefObject<GameState>}
         inputRef={inputRef}
         onChange={triggerHudUpdate}
@@ -228,6 +231,10 @@ const GameUI: React.FC = () => {
           gameState={gameStateRef.current}
           onReturn={exitMission}
           onRetry={() => {
+            if (mission.id === 'raas') {
+              void startBattle(mission, undefined, playerFaction);
+              return;
+            }
             gameStateRef.current = null;
             setPhase('deployment');
           }}

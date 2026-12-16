@@ -25,3 +25,12 @@ describe('faction deployment menu', () => {
     expect(onStart.mock.calls[0][1]).toBe(choice);
   });
 });
+
+it('keeps the existing campaign reachable with the chosen faction', () => {
+  const onStart = vi.fn();
+  render(<MissionSelect onStart={onStart} faction="vostran" onFactionChange={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', {name: /Operation Silver Birch/}));
+  fireEvent.click(screen.getByRole('button', {name: /DEPLOY/}));
+  fireEvent.click(screen.getByRole('button', {name: /DEPLOY/}));
+  expect(onStart).toHaveBeenCalledWith(expect.objectContaining({id: 'leipalingis'}), 'vostran');
+});

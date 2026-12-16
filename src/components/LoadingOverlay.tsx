@@ -13,15 +13,15 @@ const LoadingOverlay: React.FC<{ stage: LoadStage }> = ({ stage }) => {
   const building = stage === 'build';
   return (
     <div role="status" aria-live="polite" data-loading-stage={stage}
-      className="absolute inset-0 z-[100] flex flex-col items-center justify-center bg-[#0b1511] text-[#c7ddb5] font-mono">
+      className="absolute inset-0 z-[100] flex flex-col items-center justify-center bg-[#0a161c] text-[#f1e9d8] font-mono text-center px-4">
       <div className="text-lg tracking-[0.2em]">PREPARING THE BATTLEFIELD</div>
-      <div className="mt-3 text-xs tracking-widest text-[#829779]">
+      <div className="mt-3 text-xs tracking-widest text-[#9cb3b7]">
         {building ? 'Raising the terrain, forests and roads…' : `Loading forest models and ground textures… ${percent}%`}
       </div>
-      <div className="mt-6 h-1 w-48 overflow-hidden bg-[#27372a]">
+      <div className="mt-6 h-1 w-48 overflow-hidden bg-[#20323b]">
         {building
-          ? <div className="h-full w-2/5 bg-[#97be76]" style={{ animation: 'load-slide 1.1s ease-in-out infinite' }} />
-          : <div className="h-full bg-[#97be76] transition-[width] duration-200" style={{ width: `${percent}%` }} />}
+          ? <div className="h-full w-2/5 bg-[#f1c47b]" style={{ animation: 'load-slide 1.1s ease-in-out infinite' }} />
+          : <div className="h-full bg-[#f1c47b] transition-[width] duration-200" style={{ width: `${percent}%` }} />}
       </div>
     </div>
   );

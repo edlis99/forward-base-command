@@ -38,6 +38,7 @@ import { BUSH_FAR, BUSH_NEAR } from './bushGeometry';
 import { useCloseMode, getPixelsPerCell } from './viewLod';
 import { ViewLodDriver } from './ViewLodDriver';
 import { DistForest } from './DistForest';
+import { readGraphics, saveGraphics } from './graphicsPreference';
 import { QualityGovernor } from './QualityGovernor';
 import StartupGate from './StartupGate';
 import { QUALITY_LEVELS } from './qualityGovernor';
@@ -1591,7 +1592,7 @@ const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, input
   // Shared height sampler used by every layer that only holds a gameStateRef.
   setActiveTerrain(terrain);
   const overlayRef = useRef<HTMLDivElement | null>(null);
-  const [highQuality, setHighQuality] = useState(true);
+  const [highQuality, setHighQuality] = useState(readGraphics);
   // The step the quality governor has taken High down by (0: none), when frames are slow (qualityGovernor.ts).
   const [quality, setQuality] = useState(0);
   // The render loop starts once the shaders are built (StartupGate.tsx), behind the game's loading screen.
@@ -1690,7 +1691,7 @@ const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, input
       })}
       <CampaignMap gameStateRef={gameStateRef} inputRef={inputRef} />
       <TerrainReadout gameStateRef={gameStateRef} inputRef={inputRef} />
-      <button onClick={() => setHighQuality(q => !q)} style={{bottom: 'calc(var(--hud-bottom) + 10px)'}}
+      <button onClick={() => { saveGraphics(!highQuality); setHighQuality(!highQuality); }} style={{bottom: 'calc(var(--hud-bottom) + 10px)'}}
         title="Switch between High and Standard graphics" className="absolute left-3 text-[11px] font-mono px-2 py-1.5 rounded-sm border border-[#547078] bg-[#0b181ee6] text-[#d2e0e4] hover:bg-[#243f48]">
         Graphics: {highQuality ? (quality ? `High (auto ${quality})` : 'High') : 'Standard'}
       </button>

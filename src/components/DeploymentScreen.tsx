@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { MissionDef, DeploymentTownId, DeploymentContext, DeploymentTown } from '../game/types';
 import { generateTerrain, LEIPALINGIS_ANCHORS } from '../game/terrain';
 import { drawCampaignMap } from '../game/maps/drawCampaignMap';
-import { SETTLEMENTS } from '../game/maps/settlements';
+import { ArrowLeft, ArrowRight, Minus, Plus } from 'lucide-react';
 import { CELL_SIZE, MAP_COLS, MAP_ROWS } from '../game/constants';
 
 interface Props {
@@ -26,7 +26,7 @@ function TacticalMap({ towns, selected, onSelect, seed }: {
   onSelect: (id: DeploymentTownId) => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const wrapRef = useRef<HTMLDivElement | null>(null);
+
 
   const terrain = useMemo(() => generateTerrain('leipalingis_region', seed), [seed]);
 
@@ -46,12 +46,12 @@ function TacticalMap({ towns, selected, onSelect, seed }: {
   const L = LEIPALINGIS_ANCHORS.leipalingis;
 
   return (
-    <div ref={wrapRef} className="relative border" style={{ borderColor: '#3a4a3a', background: '#0a0f0a' }}>
+    <div className="relative border border-[#48636e] bg-[#0a161c] rounded-sm">
       <canvas
         ref={canvasRef}
         style={{
           width: '100%', height: 'auto', display: 'block',
-          filter: 'contrast(1.05) saturate(0.9)',
+          filter: 'contrast(1.05) saturate(0.68) brightness(0.9)',
         }}
       />
       {/* Grid overlay */}
@@ -82,15 +82,15 @@ function TacticalMap({ towns, selected, onSelect, seed }: {
           <button
             key={t.id}
             onClick={() => onSelect(t.id)}
-            className="absolute font-mono"
+            aria-label={t.name} aria-pressed={active} className="absolute font-mono"
             style={{
               ...cellToPct(t.pos.x / CELL_SIZE, t.pos.y / CELL_SIZE), transform: 'translate(-50%, -50%)',
               width: active ? 28 : 20, height: active ? 28 : 20,
-              border: `2px solid ${active ? '#e0eac8' : '#8adc7a'}`,
-              background: active ? 'rgba(120,180,80,0.85)' : 'rgba(20,40,20,0.7)',
-              color: '#0d1110', fontSize: 11, fontWeight: 700,
+              border: `2px solid ${active ? '#ffe5ae' : '#9fd4e3'}`,
+              background: active ? '#f1c47b' : '#10232d',
+              color: active ? '#0d161c' : '#ddf4f8', fontSize: 11, fontWeight: 700,
               cursor: 'pointer', borderRadius: 4,
-              boxShadow: active ? '0 0 14px rgba(165,207,111,0.7)' : '0 0 6px rgba(0,0,0,0.5)',
+              boxShadow: active ? '0 0 14px rgba(241,196,123,0.7)' : '0 0 6px rgba(0,0,0,0.5)',
             }}
             title={t.name}
           >
@@ -103,7 +103,7 @@ function TacticalMap({ towns, selected, onSelect, seed }: {
         return (
           <div key={t.id + '-lbl'} className="absolute text-[10px] font-mono pointer-events-none" style={{
             ...cellToPct(a.x, a.y), transform: 'translate(-50%, 18px)',
-            color: '#d0e0a8', textShadow: '0 0 3px #000',
+            color: '#f3f6fa', background: '#0d1d24cf', padding: '1px 5px', borderRadius: 2,
           }}>
             {t.name}
           </div>
@@ -111,10 +111,10 @@ function TacticalMap({ towns, selected, onSelect, seed }: {
       })}
 
       {/* Compass */}
-      <div className="absolute top-2 right-2 font-mono text-[10px] text-center" style={{ color: '#a5cf6f' }}>
+      <div className="absolute top-2 right-2 font-mono text-[10px] text-center" style={{ color: '#eaf3f3' }}>
         <div>N</div><div style={{ opacity: 0.6 }}>↑</div>
       </div>
-      <div className="absolute bottom-2 left-2 font-mono text-[10px]" style={{ color: '#8a9a7a' }}>
+      <div className="absolute bottom-2 left-2 font-mono text-[10px] bg-[#0a151be0] text-[#c8d8dc] px-2">
         Real geography · distances compressed for play
       </div>
     </div>
@@ -131,98 +131,65 @@ const DeploymentScreen: React.FC<Props> = ({ mission, onStart, onBack }) => {
     setComp(c => ({ ...c, [k]: Math.max(0, Math.min(k === 'infantry' ? 14 : 4, c[k] + d)) }));
   };
 
-  return (
-    <div className="absolute inset-0 font-mono overflow-auto"
-      style={{ background: 'linear-gradient(180deg, #0d1110 0%, #171f19 100%)', color: '#c0d0b0' }}>
-      <div className="max-w-[1400px] mx-auto p-6">
-        <div className="flex items-baseline justify-between mb-2">
-          <h1 className="text-2xl" style={{ color: '#a5cf6f' }}>DEPLOYMENT — RECAPTURE LEIPALINGIS</h1>
-          <button onClick={onBack} className="px-3 py-1 border text-xs"
-            style={{ background: 'rgba(60,40,40,0.7)', borderColor: '#7a5a5a', color: '#e0a0a0' }}>
-            ← Briefing
-          </button>
-        </div>
-        <div className="text-xs mb-4" style={{ color: '#7a8a6a' }}>
-          Select an outskirts staging position on the tactical map. Dashed areas are built-up settlements. Each axis of advance offers a different route, terrain and risk profile.
-        </div>
 
-        <div className="grid grid-cols-[1fr_360px] gap-5">
-          {/* Left: tactical map + town list */}
-          <div className="space-y-4">
+  const total = comp.infantry + comp.tank + comp.apc;
+  const labels = { infantry: 'Infantry', tank: 'Tanks', apc: 'APCs' };
+  const button = 'p-2 rounded-sm bg-[#243d48] hover:bg-[#385865] disabled:opacity-40';
+  const label = 'font-mono tracking-[.18em] text-[10px] uppercase text-[#f1c47b]';
+  return (
+    <main className="absolute inset-0 overflow-auto bg-[#09161e] font-sans text-[#e2ecec]">
+      <div className="max-w-[1270px] min-h-full mx-auto flex flex-col justify-center p-4 md:px-8 md:py-6">
+        <header className="flex items-center justify-between mb-4 gap-3">
+          <div>
+            <div className={label}>Operation Silver Birch</div>
+            <h1 className="font-bold text-2xl sm:text-3xl tracking-tight">Recapture Leipalingis</h1>
+          </div>
+          <button onClick={onBack} className="text-xs flex items-center gap-2 hover:text-[#ffda98]"><ArrowLeft size={16}/> Briefing</button>
+        </header>
+        <div className="grid md:grid-cols-[minmax(0,1fr)_310px] lg:grid-cols-[minmax(0,1fr)_340px] gap-5">
+          <div className="min-w-0">
             <TacticalMap towns={towns} selected={town} onSelect={setTown} seed={mission.mapSeed} />
-            <div className="text-[10px] flex flex-wrap justify-between gap-2 text-[#96a888]">
-              <span>Dark grey: paved · ochre: tracks · dark green: woodland · blue: water</span>
+            <div className="mt-2 text-[10px] flex flex-wrap justify-between gap-2 text-[#a2b9c3]">
+              <span>Select a staging point on the map or in the list.</span>
               <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer" className="underline">© OpenStreetMap contributors · ODbL</a>
             </div>
-            <div className="text-[10px] text-[#bdcca5]">Centres contain streets and yards. Coloured deployment markers sit outside them.</div>
-            <div className="grid grid-cols-2 gap-2">
-              {towns.map(t => {
-                const active = t.id === town;
-                return (
-                  <button key={t.id} onClick={() => setTown(t.id)}
-                    className="text-left p-2 border transition-colors"
-                    style={{
-                      background: active ? 'rgba(50,80,50,0.8)' : 'rgba(20,30,20,0.75)',
-                      borderColor: active ? '#a5cf6f' : '#3a4a3a',
-                    }}>
-                    <div className="flex items-baseline justify-between">
-                      <div className="text-sm" style={{ color: '#e0eac8' }}>{t.name}</div>
-                      <div className="text-[10px] flex gap-2">
-                        <span style={{ color: '#a5cf6f' }}>~{t.distanceKm} km</span>
-                        <span style={{ color: riskColor[t.risk] }}>{t.risk}</span>
-                      </div>
-                    </div>
-                    <div className="text-[10px] mt-1" style={{ color: '#8a9a7a' }}>{t.approach}</div>
-                  </button>
-                );
-              })}
-            </div>
           </div>
-
-          {/* Right: chosen briefing + composition + start */}
-          <div className="space-y-3">
-            <div className="p-4 border" style={{ background: 'rgba(20,30,20,0.85)', borderColor: '#3a4a3a' }}>
-              <div className="text-xs mb-1" style={{ color: '#a5cf6f' }}>SELECTED AXIS</div>
-              <div className="text-lg" style={{ color: '#e0eac8' }}>{chosen?.name ?? '—'}</div>
-              <div className="text-[11px] mt-1" style={{ color: '#8a9a7a' }}>{chosen?.approach}</div>
-              <div className="text-[11px] mt-1" style={{ color: '#c4bc92' }}>{SETTLEMENTS.find(s => s.id === town)?.character ?? 'Northern road entry · outside the settlement crop'}</div>
-              <div className="text-[11px] mt-1" style={{ color: '#6a7a6a' }}>Terrain: {chosen?.terrainNote}</div>
-              <div className="text-[11px] mt-1" style={{ color: '#a5cf6f' }}>Advantage: {chosen?.advantage}</div>
-              <div className="text-[11px] mt-1 flex gap-3">
-                <span style={{ color: '#a5cf6f' }}>~{chosen?.distanceKm} km geographic separation</span>
-                <span style={{ color: chosen ? riskColor[chosen.risk] : '#888' }}>risk: {chosen?.risk}</span>
-              </div>
-            </div>
-
-            <div className="p-4 border" style={{ background: 'rgba(20,30,20,0.85)', borderColor: '#3a4a3a' }}>
-              <div className="text-sm mb-2" style={{ color: '#a5cf6f' }}>FORCE COMPOSITION</div>
+          <div className="flex flex-col gap-3">
+            <section className="bg-[#10232b] border border-[#374e58] rounded-sm p-4 text-sm">
+              <label className={label} htmlFor="town">Starting position</label>
+              <select id="town" className="block w-full mt-2 mb-3 bg-[#1a3039] text-[#fff1d2] border border-[#536e76] rounded-sm px-2 py-2 text-base font-semibold"
+                value={town} onChange={event => setTown(event.target.value as DeploymentTownId)}>
+                {towns.map(t => <option key={t.id} value={t.id}>{t.name} · ~{t.distanceKm} km</option>)}
+              </select>
+              {chosen && <div className="space-y-2 text-xs leading-[1.4] text-[#b8cacf]">
+                <div className="text-[#e7f2f2] font-semibold">{chosen.approach}</div>
+                <p>{chosen.terrainNote} {chosen.advantage}</p>
+                <p className="font-mono" style={{color: riskColor[chosen.risk]}}>{chosen.risk === 'med' ? 'Medium' : chosen.risk === 'low' ? 'Low' : 'High'} risk</p>
+              </div>}
+            </section>
+            <section className="bg-[#10232b] border border-[#374e58] rounded-sm p-4">
+              <h2 className={label}>Force composition · {total}</h2>
               {(['infantry', 'tank', 'apc'] as const).map(k => (
-                <div key={k} className="flex items-center justify-between py-1 text-xs">
-                  <span className="capitalize">{k}</span>
+                <div key={k} className="flex items-center justify-between mt-2 text-sm">
+                  {labels[k]}
                   <div className="flex items-center gap-2">
-                    <button onClick={() => adj(k, -1)} className="px-2 border" style={{ borderColor: '#5a6a5a', background: 'rgba(40,50,40,0.8)' }}>−</button>
-                    <span style={{ color: '#d4c47a', minWidth: 20, textAlign: 'center' }}>{comp[k]}</span>
-                    <button onClick={() => adj(k, +1)} className="px-2 border" style={{ borderColor: '#5a6a5a', background: 'rgba(40,50,40,0.8)' }}>+</button>
+                    <button className={button} aria-label={'Decrease ' + labels[k]} disabled={!comp[k]} onClick={() => adj(k, -1)}><Minus size={14}/></button>
+                    <span className="w-6 text-center font-mono">{comp[k]}</span>
+                    <button className={button} aria-label={'Increase ' + labels[k]} disabled={comp[k] >= (k === 'infantry' ? 14 : 4)} onClick={() => adj(k, 1)}><Plus size={14}/></button>
                   </div>
                 </div>
               ))}
-              <div className="text-[10px] mt-2" style={{ color: '#7a8a6a' }}>
-                Asphalt: move ×1.46, detection ×1.50. Right-click cover to occupy and hold. Infantry can use forest routes; armour needs clear lanes.
-              </div>
-            </div>
-
-            <button
-              onClick={() => onStart({ town, composition: comp })}
-              className="w-full py-2 border text-sm"
-              style={{ background: 'rgba(60,90,50,0.9)', borderColor: '#a5cf6f', color: '#e8f0c8' }}>
-              DEPLOY & BEGIN
+              {!total && <p role="alert" className="text-xs text-[#ffae99] mt-2">Select at least one unit.</p>}
+            </section>
+            <button disabled={!total || !chosen} onClick={() => onStart({ town, composition: comp })}
+              className="w-full flex items-center justify-between py-3 px-5 bg-[#f1c47b] hover:bg-[#ffda98] font-bold text-sm tracking-widest rounded-sm text-[#122027] disabled:opacity-50">
+              DEPLOY &amp; BEGIN <ArrowRight size={18} />
             </button>
           </div>
         </div>
       </div>
-    </div>
+    </main>
   );
 };
 
 export default DeploymentScreen;
-

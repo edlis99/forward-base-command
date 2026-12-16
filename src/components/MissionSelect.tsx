@@ -1,8 +1,13 @@
-import React, { useState } from 'react';
-import { MissionDef } from '../game/types';
+import { useState } from 'react';
+import { ArrowLeft, ArrowRight, Check, ChevronRight, Flag, MapPin, Monitor, Users, Volume2, VolumeX } from 'lucide-react';
+import type { MissionDef } from '../game/types';
+import { leipalingisMission } from '../game/missions';
 import { makeLeipalingisRaas } from '../game/maps/raasLeipalingis';
-import { FACTIONS, FACTION_IDS, opposingFaction, FactionId } from '../game/factions';
+import { FACTIONS, FACTION_IDS, opposingFaction, type FactionId } from '../game/factions';
 import { FactionPreview } from '../scene3d/FactionModels';
+import { toggleMute, useMuted } from '../scene3d/audioPreference';
+import { readGraphics, saveGraphics } from '../scene3d/graphicsPreference';
+import { BriefingMap } from './BriefingMap';
 
 interface Props {
   onStart: (m: MissionDef, faction: FactionId) => void;
@@ -10,162 +15,103 @@ interface Props {
   onFactionChange: (f: FactionId) => void;
 }
 
-const MissionSelect: React.FC<Props> = ({ onStart, faction, onFactionChange }) => {
-  const [hovered, setHovered] = useState<string | null>(null);
-  const [screen, setScreen] = useState<'menu' | 'faction'>('menu');
+type Mode = 'raas' | 'campaign';
+const eyebrow = 'uppercase tracking-[.2em] font-mono text-[11px] font-medium';
+const primary = 'bg-[#f1c47b] hover:bg-[#ffda98] text-[#122027] font-bold tracking-[.17em] flex items-center justify-between gap-6 py-3.5 px-5 rounded-sm transition-colors';
+const option = 'flex items-center gap-2 hover:text-[#ffdb97] px-2 py-2 text-[12px] transition-colors';
+const choices: {id: Mode; name: string; caption: string; icon: typeof Flag}[] = [
+  {id: 'raas', name: 'Advance & Secure', caption: 'RAAS', icon: Flag},
+  {id: 'campaign', name: 'Operation Silver Birch', caption: 'Campaign', icon: MapPin},
+];
 
-  const startRaas = () => onStart(makeLeipalingisRaas(Math.floor(Math.random() * 0x7fffffff)), faction);
-
-  const menuItem = (id: string, label: string, sub: string, onClick: () => void, accent = false) => (
-    <button
-      key={id}
-      onClick={onClick}
-      onMouseEnter={() => setHovered(id)}
-      onMouseLeave={() => setHovered(null)}
-      className="w-full text-left px-5 py-3 border-l-2 transition-all duration-150"
-      style={{
-        background: hovered === id ? 'rgba(165,207,111,0.10)' : 'rgba(14,20,14,0.55)',
-        borderColor: hovered === id ? '#a5cf6f' : '#2c3a2c',
-        color: accent ? '#e8f0c8' : '#c0d0b0',
-      }}
-    >
-      <div className="flex items-baseline justify-between">
-        <span className="text-base tracking-[0.2em]">{hovered === id ? '▸ ' : '  '}{label}</span>
-        <span className="text-[10px] tracking-widest" style={{ color: '#6a7a5a' }}>{sub}</span>
-      </div>
-    </button>
-  );
-
-  const factionCard = (id: FactionId) => {
-    const f = FACTIONS[id];
-    const selected = faction === id;
-    return (
-      <button
-        key={id}
-        role="radio"
-        aria-checked={selected}
-        onClick={() => onFactionChange(id)}
-        onMouseEnter={() => setHovered(`fac-${id}`)}
-        onMouseLeave={() => setHovered(null)}
-        className="flex-1 text-left p-5 border transition-all duration-150"
-        style={{
-          background: selected ? 'rgba(165,207,111,0.10)' : 'rgba(14,20,14,0.55)',
-          borderColor: selected ? '#a5cf6f' : hovered === `fac-${id}` ? '#5a7050' : '#2c3a2c',
-          boxShadow: selected ? '0 0 18px rgba(165,207,111,0.15) inset' : 'none',
-        }}
-      >
-        <div className="flex items-center justify-between mb-2">
-          <span className="text-lg tracking-[0.15em]" style={{ color: selected ? '#e8f0c8' : '#c0d0b0' }}>
-            {f.emblem} {f.name}
-          </span>
-          <span
-            className="w-4 h-4 rounded-full border flex items-center justify-center"
-            style={{ borderColor: selected ? '#a5cf6f' : '#4a5a4a' }}
-          >
-            {selected && <span className="w-2 h-2 rounded-full" style={{ background: '#a5cf6f' }} />}
-          </span>
-        </div>
-        <div className="text-[10px] tracking-[0.3em] mb-3" style={{ color: '#6a7a5a' }}>{f.inspiration}</div>
-        <div className="h-28 mb-3 flex items-center justify-center" style={{ background: 'rgba(0,0,0,0.25)' }}>
-          <FactionPreview faction={id} />
-        </div>
-        <p className="text-[11px] leading-relaxed" style={{ color: '#8a9a7a' }}>{f.description}</p>
-        <div className="mt-3 grid grid-cols-2 gap-x-3 gap-y-1 text-[10px]" style={{ color: '#7a8a6a' }}>
-          <span>INF · {f.units.infantry}</span>
-          <span>MBT · {f.units.tank}</span>
-          <span>APC · {f.units.apc}</span>
-          <span>HEL · {f.units.helicopter}</span>
-        </div>
-      </button>
-    );
+export default function MissionSelect({ onStart, faction, onFactionChange }: Props) {
+  const [mode, setMode] = useState<Mode>('raas');
+  const [choosing, setChoosing] = useState(false);
+  const [high, setHigh] = useState(readGraphics);
+  const muted = useMuted();
+  const start = () => {
+    if (!choosing) { setChoosing(true); return; }
+    onStart(mode === 'campaign' ? leipalingisMission : makeLeipalingisRaas(Math.floor(Math.random() * 0x7fffffff)), faction);
   };
-
-  return (
-    <div className="absolute inset-0 font-mono overflow-hidden" style={{ color: '#c0d0b0' }}>
-      {/* backdrop: tactical grid + vignette */}
-      <div className="absolute inset-0" style={{
-        background: 'radial-gradient(ellipse at 30% 20%, #1c2618 0%, #0d1110 55%, #070a07 100%)',
-      }} />
-      <div className="absolute inset-0 opacity-[0.07]" style={{
-        backgroundImage: 'linear-gradient(#a5cf6f 1px, transparent 1px), linear-gradient(90deg, #a5cf6f 1px, transparent 1px)',
-        backgroundSize: '48px 48px',
-      }} />
-      <div className="absolute inset-0 pointer-events-none" style={{
-        background: 'repeating-linear-gradient(0deg, rgba(0,0,0,0.18) 0px, rgba(0,0,0,0.18) 1px, transparent 1px, transparent 4px)',
-      }} />
-
-      <div className="relative h-full flex flex-col p-10 max-w-5xl mx-auto">
-        {/* header */}
-        <div>
-          <div className="text-[11px] tracking-[0.4em] mb-2" style={{ color: '#6a7a5a' }}>
-            TACTICAL OPERATIONS COMMAND · BUILD 0.9
+  return <main className="absolute inset-0 bg-[#07141d] font-sans text-[#e2ecec] overflow-hidden">
+    <BriefingMap />
+    {choosing && <div className="absolute inset-0 bg-[#0a161c99]" />}
+    <div className="relative h-full overflow-y-auto">
+      <div className="min-h-full flex flex-col max-w-[1500px] mx-auto px-[6vw] py-5 md:py-7">
+        <header className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-3">
+            <svg width="35" height="38" viewBox="0 0 34 38" className="text-[#f1c47b]" aria-hidden>
+              <path d="M2 3H32V21L17 35L2 21Z" stroke="currentColor" strokeWidth="2" fill="none"/>
+              <path d="M7 11L17 7L27 11V16L17 12L7 16ZM7 19L17 15L27 19V22L17 30L7 22Z" fill="currentColor"/>
+            </svg>
+            <span className={`${eyebrow} hidden sm:block text-[#c2d6d7]`}>Field Command</span>
           </div>
-          <h1 className="text-6xl tracking-[0.12em] leading-none" style={{ color: '#a5cf6f', textShadow: '0 0 24px rgba(165,207,111,0.25)' }}>
-            FIELD COMMAND
-          </h1>
-          <div className="mt-2 h-px w-2/3" style={{ background: 'linear-gradient(90deg, #a5cf6f 0%, transparent 100%)' }} />
-        </div>
-
-        {screen === 'menu' ? (
-          /* menu + side panel */
-          <div className="flex gap-8 items-start mt-14">
-            <div className="w-[420px] flex flex-col gap-2">
-              <div className="text-[10px] tracking-[0.35em] mb-1 px-1" style={{ color: '#6a7a5a' }}>— MAIN MENU —</div>
-              {menuItem('deploy', 'DEPLOY', 'RAAS · LEIPALINGIS', () => setScreen('faction'), true)}
-              {menuItem('settings', 'SETTINGS', 'SOON', () => {})}
-              {menuItem('quit', 'QUIT', 'SOON', () => {})}
-            </div>
-
-            {hovered === 'deploy' && (
-              <div className="flex-1 p-5 border" style={{ background: 'rgba(16,24,16,0.85)', borderColor: '#3a4a3a' }}>
-                <div className="text-sm tracking-[0.25em] mb-3" style={{ color: '#a5cf6f' }}>OPERATION: RAAS · LEIPALINGIS</div>
-                <div className="text-[12px] leading-relaxed space-y-3" style={{ color: '#b0c0a0' }}>
-                  <p>
-                    The real Leipalingis area against the AI: lakes, woods, a river and two towns, Leipalingis and
-                    Seirijai. A random lane of five objectives is drawn and revealed as you advance — capture them in
-                    order with infantry, hold your line, and bleed the enemy's tickets dry.
-                  </p>
-                  <p>
-                    You stage in the west, the enemy in the east. APCs can deploy radios (R) and infantry can
-                    raise forward spawn points (B) near a radio — keep your reinforcements close to the front.
-                  </p>
-                  <p style={{ color: '#8a9a7a' }}>
-                    Victory: reduce enemy tickets to zero. Losses, lost objectives and losing ground all cost tickets;
-                    holding every objective drains the enemy fast.
-                  </p>
+          <div className="flex items-center gap-3 text-[#d3e2e3]">
+            <button className={option} title="Change graphics preset" onClick={() => { saveGraphics(!high); setHigh(!high); }}>
+              <Monitor size={15} /> Graphics · {high ? 'High' : 'Standard'}
+            </button>
+            <button className={option} aria-label={muted ? 'Unmute' : 'Mute'} onClick={toggleMute}>
+              {muted ? <VolumeX size={16}/> : <Volume2 size={16}/>} {muted ? 'Muted' : 'Sound on'}
+            </button>
+          </div>
+        </header>
+        {choosing ? <section className="my-auto py-6 w-full max-w-[1030px] mx-auto">
+          <div className={`${eyebrow} text-[#eac88b]`}>Leipalingis · {mode === 'raas' ? 'RAAS' : 'Campaign'}</div>
+          <div className="flex items-center gap-3 mt-2 mb-5">
+            <h1 className="font-bold text-[clamp(28px,4vw,48px)] tracking-tight leading-none">Select your faction</h1>
+          </div>
+          <div role="radiogroup" aria-label="Player faction" className="grid gap-4 grid-cols-1 md:grid-cols-2">
+            {FACTION_IDS.map(id => {
+              const f = FACTIONS[id], selected = id === faction;
+              return <button key={id} role="radio" aria-checked={selected} onClick={() => onFactionChange(id)}
+                className={`min-w-0 text-left bg-[#0d1d24f5] border rounded-sm p-4 md:p-5 transition-colors ${selected ? 'border-[#f1c47b] shadow-[inset_0_3px_0_#f1c47b]' : 'border-[#45626b] hover:border-[#94aeb5]'}`}>
+                <div className="flex items-center gap-3">
+                  <span className="text-[#efc37f] text-xl">{f.emblem}</span>
+                  <span className="text-lg md:text-xl font-bold tracking-tight">{f.name}</span>
+                  <span className={`ml-auto w-5 h-5 shrink-0 border rounded-full flex items-center justify-center ${selected ? 'bg-[#f1c47b] border-[#f1c47b]' : 'border-[#6f8b92]'}`}>
+                    {selected && <Check size={14} color="#0b181e" strokeWidth={3} />}
+                  </span>
                 </div>
-              </div>
-            )}
+                <div className="mt-3 mb-4 relative h-[130px] overflow-hidden rounded-sm"
+                  style={{background:'radial-gradient(ellipse at 50% 85%,#576562 0%,#283e43 46%,#14282e 85%)'}}>
+                  <FactionPreview faction={id} />
+                </div>
+                <p className="text-[13px] leading-5 text-[#b8cacf] min-h-10">{f.description}</p>
+                <div className="border-t border-white/10 mt-4 pt-3 grid grid-cols-2 gap-2 text-[12px]">
+                  {(['infantry', 'tank', 'apc', 'helicopter'] as const).map((type, i) =>
+                    <span key={type}><span className="text-[10px] mr-2 text-[#87adb8] font-mono">{['INF','MBT','APC','AIR'][i]}</span>{f.units[type]}</span>)}
+                </div>
+              </button>;
+            })}
           </div>
-        ) : (
-          /* faction selection */
-          <div className="flex flex-col mt-10 flex-1 min-h-0">
-            <div className="text-[10px] tracking-[0.35em] mb-1 px-1" style={{ color: '#6a7a5a' }}>— SELECT YOUR FACTION —</div>
-            <div className="text-sm tracking-[0.25em] mb-4" style={{ color: '#a5cf6f' }}>OPERATION: RAAS · LEIPALINGIS</div>
-
-            <div className="flex gap-4">
-              {FACTION_IDS.map(factionCard)}
-            </div>
-
-            <div className="mt-4 text-[11px] tracking-widest" style={{ color: '#8a9a7a' }}>
-              AI opponent: {FACTIONS[opposingFaction(faction)].name}
-            </div>
-
-            <div className="mt-6 flex gap-3 w-[420px]">
-              {menuItem('back', 'BACK', 'MENU', () => setScreen('menu'))}
-              {menuItem('confirm-deploy', 'DEPLOY', FACTIONS[faction].shortName, startRaas, true)}
-            </div>
+          <div className="mt-5 flex items-center flex-wrap gap-3">
+            <button className={option} onClick={() => setChoosing(false)}><ArrowLeft size={16} /> Back</button>
+            <span className="text-xs text-[#b5cdd1] grow">AI opponent: {FACTIONS[opposingFaction(faction)].name}</span>
+            <button className={`${primary} w-full sm:w-56`} onClick={start}>DEPLOY <ArrowRight size={19}/></button>
           </div>
-        )}
-
-        {/* footer */}
-        <div className="mt-auto flex justify-between items-end text-[10px] tracking-widest" style={{ color: '#5a6a4a' }}>
-          <div>COMBAT PROTOTYPE · SQUAD MOVEMENT BUILD</div>
-          <div>{screen === 'menu' ? 'CLICK DEPLOY TO BEGIN' : 'CHOOSE A FACTION, THEN DEPLOY'}</div>
-        </div>
+        </section> : <section className="my-auto py-10 max-w-[460px]">
+          <div className={`${eyebrow} text-[#f3c885] flex items-center gap-2`}><MapPin size={14}/> Leipalingis · Lithuania</div>
+          <h1 className="font-black uppercase tracking-[-.045em] leading-[.9] text-[clamp(50px,7vw,98px)] mt-5 mb-7 text-[#f0f3ed]">Field<br/>Command</h1>
+          <div aria-label="Mission" className="flex flex-col gap-1">
+            {choices.map(({id, name, caption, icon: Icon}) => <button key={id} aria-pressed={mode === id}
+              onClick={() => setMode(id)} className={`flex gap-3 items-center border-l-2 px-4 py-3 text-left transition-colors
+                ${mode === id ? 'bg-[#243c43e0] border-[#f1c47b]' : 'bg-[#12232bbd] border-[#375059] hover:bg-[#263f45c7]'}`}>
+              <Icon size={16} className={mode === id ? 'text-[#efc37f]' : 'text-[#8fabb0]'} />
+              <span className="grow text-[15px] sm:text-[17px] font-semibold">{name}</span>
+              <span className="font-mono text-[10px] text-[#b4c9ce] uppercase tracking-wider">{caption}</span>
+              {mode === id && <ChevronRight className="text-[#f1c47b]" size={17} />}
+            </button>)}
+          </div>
+          <p className="text-sm text-[#c1d0d5] leading-[1.6] my-5 min-h-[4.8em]">
+            {mode === 'raas' ? 'Capture five objectives as they appear across the region. Hold ground and keep your units in the fight to drain the opposing team’s tickets.' : 'Choose a staging village and your starting force. Advance into Leipalingis and retake the town centre.'}
+          </p>
+          <button className={`${primary} w-full sm:w-[260px]`} onClick={start}>DEPLOY <ArrowRight size={19} /></button>
+        </section>}
+        <footer className="flex flex-wrap gap-3 items-center justify-between text-[11px] text-[#9cb3b7]">
+          <span className="flex items-center gap-2"><Users size={14}/> Single player · vs AI</span>
+          <a className="hover:underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">Map data © OpenStreetMap contributors</a>
+        </footer>
       </div>
     </div>
-  );
-};
-
-export default MissionSelect;
+  </main>;
+}
