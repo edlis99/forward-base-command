@@ -1,5 +1,5 @@
 import React, { useRef, useState, useCallback, useEffect } from 'react';
-import { GameState, InputState, UnitType, MissionDef, Stance, DeploymentContext } from '../game/types';
+import { GameState, InputState, MissionDef, DeploymentContext } from '../game/types';
 import {
   createInitialState, createInputState,
   spawnReinforcement, setStanceForSelected, holdPositionForSelected, togglePause,
@@ -30,25 +30,33 @@ const nextPaint = () => new Promise<void>(resolve => {
   setTimeout(finish, 150); // a hidden tab does not paint
 });
 
+// The canvas has its own render loop and can finish a frame after the menu
+// has opened. Each battle owns its refs until that canvas has fully detached.
+interface Battle {
+  id: number;
+  gameStateRef: React.MutableRefObject<GameState>;
+  inputRef: React.MutableRefObject<InputState>;
+}
+
 const GameUI: React.FC = () => {
-  const [battleId, setBattleId] = useState(0);
+  const nextBattleId = useRef(0);
+  const [battle, setBattle] = useState<Battle | null>(null);
   const [phase, setPhase] = useState<Phase>('briefing');
   const [mission, setMission] = useState<MissionDef | null>(null);
   const [playerFaction, setPlayerFaction] = useState<FactionId>('aster');
   const [loadStage, setLoadStage] = useState<LoadStage | null>(null);
-  const gameStateRef = useRef<GameState | null>(null);
-  const inputRef = useRef<InputState>(createInputState());
-  const [hudVersion, setHudVersion] = useState(0);
+  const [, setHudVersion] = useState(0);
 
   const triggerHudUpdate = useCallback(() => setHudVersion(v => v + 1), []);
 
   const toggleFollow = useCallback(() => {
-    const input = inputRef.current;
-    const hasSelection = gameStateRef.current?.units.some(u => u.selected && controllable(u));
+    if (!battle) return;
+    const input = battle.inputRef.current;
+    const hasSelection = battle.gameStateRef.current.units.some(u => u.selected && controllable(u));
     input.followSelection = !!hasSelection && !input.followSelection;
     if (input.followSelection) delete input.cameraFocus;
     triggerHudUpdate();
-  }, [triggerHudUpdate]);
+  }, [battle, triggerHudUpdate]);
 
   // The first battle's files start arriving while the player reads the menu, so the deploy button waits only for the rest.
   useEffect(() => {
@@ -61,17 +69,19 @@ const GameUI: React.FC = () => {
     setLoadStage('build');
     await nextPaint();
     try {
-      inputRef.current = createInputState();
       // Single-player: a fresh seed per game so battles differ; matches on a server pass an agreed seed instead.
-      gameStateRef.current = createInitialState(m, ctx, { seed: Math.floor(Math.random() * 0x7fffffff), playerFaction: faction });
+      const state = createInitialState(m, ctx, { seed: Math.floor(Math.random() * 0x7fffffff), playerFaction: faction });
+      setBattle({
+        id: ++nextBattleId.current,
+        gameStateRef: { current: state },
+        inputRef: { current: createInputState() },
+      });
     } catch (error) {
       setLoadStage(null); // a failed build must not leave the player behind the loading screen
       throw error;
     }
-    setBattleId(id => id + 1);
     setPhase('combat');
-    triggerHudUpdate();
-  }, [triggerHudUpdate]);
+  }, []);
 
   const openBriefing = useCallback(async (m: MissionDef, faction: FactionId) => {
     // Show a deliberate loading screen instead of rendering the old flat-colour
@@ -104,7 +114,8 @@ const GameUI: React.FC = () => {
   }, [loadStage, phase]);
 
   const exitMission = useCallback(() => {
-    gameStateRef.current = null;
+    setLoadStage(null);
+    setBattle(null);
     setMission(null);
     setPhase('briefing');
   }, []);
@@ -116,10 +127,11 @@ const GameUI: React.FC = () => {
   }, [phase, triggerHudUpdate]);
 
   useEffect(() => {
-    if (phase !== 'combat') return;
+    if (phase !== 'combat' || !battle) return;
+    const { gameStateRef, inputRef } = battle;
     const onDown = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement)?.closest('input, textarea, select, [contenteditable="true"]')) return;
-      const state = gameStateRef.current; if (!state) return;
+      if (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+      const state = gameStateRef.current;
       if (state.gameOver || e.repeat) return;
       const k = e.key.toLowerCase();
       if ((e.ctrlKey || e.metaKey) && k === 'a') {
@@ -174,24 +186,18 @@ const GameUI: React.FC = () => {
       if (k === 'escape') { selectUnits(state, []); triggerHudUpdate(); }
     };
     const onUp = (e: KeyboardEvent) => inputRef.current.keys.delete(e.key.toLowerCase());
-    const onBlur = () => { inputRef.current = createInputState(); const state = gameStateRef.current; if (state) { state.selectionBox = null; state.previewSelected.clear(); state.commandPreview = null; } };
+    const onBlur = () => {
+      inputRef.current = createInputState();
+      const state = gameStateRef.current;
+      state.selectionBox = null;
+      state.previewSelected.clear();
+      state.commandPreview = null;
+    };
     window.addEventListener('keydown', onDown);
     window.addEventListener('keyup', onUp);
     window.addEventListener('blur', onBlur);
     return () => { window.removeEventListener('keydown', onDown); window.removeEventListener('keyup', onUp); window.removeEventListener('blur', onBlur); };
-  }, [phase, triggerHudUpdate, toggleFollow]);
-
-  const handleSpawn = useCallback((type: UnitType) => {
-    if (!gameStateRef.current) return;
-    spawnReinforcement(type, gameStateRef.current);
-    triggerHudUpdate();
-  }, [triggerHudUpdate]);
-
-  const handleStance = useCallback((s: Stance) => {
-    if (!gameStateRef.current) return;
-    setStanceForSelected(gameStateRef.current, s);
-    triggerHudUpdate();
-  }, [triggerHudUpdate]);
+  }, [phase, battle, triggerHudUpdate, toggleFollow]);
 
   if (phase === 'briefing' || !mission) {
     return (
@@ -201,7 +207,7 @@ const GameUI: React.FC = () => {
       </div>
     );
   }
-  if (phase === 'deployment' || !gameStateRef.current) {
+  if (phase === 'deployment' || !battle) {
     return (
       <div className="relative w-full h-screen overflow-hidden">
         <DeploymentScreen mission={mission} onStart={beginCombat} onBack={() => setPhase('briefing')} />
@@ -210,43 +216,45 @@ const GameUI: React.FC = () => {
     );
   }
 
+  const { gameStateRef, inputRef } = battle;
+  const state = gameStateRef.current;
   return (
-    <div className="relative w-full h-screen overflow-hidden" style={{ background: '#0d1110', '--hud-bottom': `${forcePanelHeight(gameStateRef.current)}px` } as React.CSSProperties}>
+    <div className="relative w-full h-screen overflow-hidden" style={{ background: '#0d1110', '--hud-bottom': `${forcePanelHeight(state)}px` } as React.CSSProperties}>
       <Scene3D
-        key={battleId}
-        gameStateRef={gameStateRef as React.MutableRefObject<GameState>}
+        key={battle.id}
+        gameStateRef={gameStateRef}
         inputRef={inputRef}
         onChange={triggerHudUpdate}
         running={loadStage === null}
         onReady={sceneReady}
       />
       <GameHUD
-        gameState={gameStateRef.current}
+        gameState={state}
         onChange={triggerHudUpdate}
         following={!!inputRef.current.followSelection}
         onFollow={toggleFollow}
         onFocus={pos => { inputRef.current.cameraFocus = pos; }}
-        onSpawn={handleSpawn}
-        onStance={handleStance}
-        onHold={() => { holdPositionForSelected(gameStateRef.current!); triggerHudUpdate(); }}
-        onTogglePause={() => { togglePause(gameStateRef.current!); triggerHudUpdate(); }}
+        onSpawn={type => { spawnReinforcement(type, state); triggerHudUpdate(); }}
+        onStance={stance => { setStanceForSelected(state, stance); triggerHudUpdate(); }}
+        onHold={() => { holdPositionForSelected(state); triggerHudUpdate(); }}
+        onTogglePause={() => { togglePause(state); triggerHudUpdate(); }}
         onExit={exitMission}
-        onDig={() => { digInForSelected(gameStateRef.current!); triggerHudUpdate(); }}
-        onUnload={() => { disembarkSelected(gameStateRef.current!); triggerHudUpdate(); }}
-        onFormation={(f) => { setFormation(gameStateRef.current!, f); triggerHudUpdate(); }}
-        onToggleDebug={(l) => { toggleDebugLayer(gameStateRef.current!, l); triggerHudUpdate(); }}
-        onSetTimeScale={(s) => { setTimeScale(gameStateRef.current!, s); triggerHudUpdate(); }}
+        onDig={() => { digInForSelected(state); triggerHudUpdate(); }}
+        onUnload={() => { disembarkSelected(state); triggerHudUpdate(); }}
+        onFormation={(f) => { setFormation(state, f); triggerHudUpdate(); }}
+        onToggleDebug={(l) => { toggleDebugLayer(state, l); triggerHudUpdate(); }}
+        onSetTimeScale={(s) => { setTimeScale(state, s); triggerHudUpdate(); }}
       />
-      {gameStateRef.current.gameOver && (
+      {state.gameOver && (
         <MissionSummary
-          gameState={gameStateRef.current}
+          gameState={state}
           onReturn={exitMission}
           onRetry={() => {
             if (mission.id === 'raas') {
               void startBattle(mission, undefined, playerFaction);
               return;
             }
-            gameStateRef.current = null;
+            setBattle(null);
             setPhase('deployment');
           }}
         />
