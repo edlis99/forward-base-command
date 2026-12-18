@@ -1,26 +1,12 @@
 import * as THREE from 'three';
 import { MAX_REVEAL, revealUniforms } from './canopyReveal';
 
-/**
- * The material of the round shrubs on the ground: the bushes of the hedgerows and the scrub on open fields.
- *
- * Each shrub is a smooth sphere stretched by its instance matrix, and a plain smooth sphere reads as a toy: a
- * green ball. Without a texture and without more triangles, this gives it what a shrub has seen from a height:
- *   - a lumpy outline: every vertex is pushed out or in along its normal by a little value noise,
- *   - a dark underside and a bright crown, so the mass has depth where the sun does not reach,
- *   - mottling in two sizes, the light and dark clumps of leaves, the light ones warmer and yellower and the
- *     dark ones cooler, as foliage is.
- * The noise is seeded by where the shrub stands, so the bushes along one hedge are not copies of one bush.
- *
- * And a hedge has a window in it for each of your soldiers who stands in it or by it: a soldier is about a
- * quarter of a cell tall, a hedge crown is three times that, and a man standing in a hedgerow cell would
- * otherwise vanish. The leaves between the eye and him are dissolved into a fine stipple, in a round window
- * about as wide as he is tall, and nothing else of the hedge is touched. (The tree canopies thin out the same
- * way from above, `canopyReveal.ts`, but a hedge is too low to thin from above: the leaves that hide a soldier
- * are the ones in front of him.)
- */
+import { clusterMap } from './ForestMeshes';
 
-/** How far from the line of sight to a soldier the leaves are cut (cells): clear out to half of this, a stipple out to all of it. */
+/**
+ * Light and windfall colour vary by branch and by plant. Cut out leaves
+ * between the camera and friendly soldiers, even on a steep slope.
+ */
 export const HEDGE_WINDOW = 0.34;
 /** Where the window is aimed: this far above a soldier's feet (cells), about the middle of him. */
 export const HEDGE_WINDOW_HEIGHT = 0.14;
@@ -60,7 +46,7 @@ const VERTEX = /* glsl */ `
 #endif
 vFolSeed = fract(sin(dot(folAt, vec2(12.9898, 78.233))) * 43758.5453);
 vFolPos = position;
-transformed += normal * (folNoise(position * 1.7 + vFolSeed * 29.0) - 0.5) * 0.42;
+transformed += normal * (folNoise(position * 1.7 + vFolSeed * 29.0) - 0.5) * 0.24;
 #ifdef USE_INSTANCING
   vRevealPos = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;
 #else
@@ -71,7 +57,7 @@ const FRAGMENT = /* glsl */ `
 float folCrown = smoothstep(-0.55, 0.85, vFolPos.y);
 float folClump = 0.6 * folNoise(vFolPos * 4.2 + vFolSeed * 41.0) + 0.4 * folNoise(vFolPos * 9.0 + vFolSeed * 17.0);
 vec3 folTint = mix(vec3(0.88, 0.97, 0.95), vec3(1.08, 1.03, 0.88), folClump);
-diffuseColor.rgb *= folTint * mix(0.55, 1.14, folCrown) * (0.29 + 1.45 * folClump);`;
+diffuseColor.rgb *= folTint * mix(.68, 1.72, folCrown) * (.66 + .91 * folClump);`;
 
 // For each soldier: the leaves nearer the eye than he is, and within the window's width of the line of sight to him.
 const REVEAL = /* glsl */ `
@@ -110,11 +96,16 @@ let shared: THREE.MeshStandardMaterial | null = null;
 /** One material for every shrub on the map: white, so that each instance's own green is what shows. */
 export function foliageMaterial() {
   if (!shared) {
-    shared = new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0 });
+    shared = new THREE.MeshStandardMaterial({
+      map: clusterMap, alphaTest: .37, side: THREE.DoubleSide, roughness: .97, metalness: 0,
+    });
     shared.onBeforeCompile = shader => {
       shader.uniforms.revealPts = revealUniforms.revealPts;
       shader.uniforms.revealCount = revealUniforms.revealCount;
       patchFoliageShader(shader);
+      // The diffuse light follows the crown normal even on a reversed leaf.
+      shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_begin>',
+        '#include <normal_fragment_begin>\nnormal = normalize(vNormal);');
     };
     shared.customProgramCacheKey = () => 'foliage-v3';
   }

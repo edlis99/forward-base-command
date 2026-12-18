@@ -4,7 +4,7 @@ The reference for presentation and strategic control is **Broken Arrow**, initia
 
 Settlements are central to this direction. They must read as separate places in both deployment and the playable world: recognisable built-up centres, street networks, entrances, yards and defensive positions, separated by fields, woodland and travel corridors. Names or icons alone are not sufficient. The map must support fighting for an actual place and moving between places.
 
-Current priorities:
+Current priorities
 
 - Correct the relationships between soldiers, vehicles, buildings and road widths.
 - Build continuous road surfaces and junctions; avoid independently overlapping asphalt patches.
@@ -92,3 +92,12 @@ The briefing screen offers Advance & Secure (RAAS) and Operation Silver Birch (c
 - Single player advances the simulation at 20 ticks per game second. Rendering blends positions and headings between ticks. A long frame catches up by at most three steps. Pausing and returning from a background tab discard the first elapsed interval.
 - At tactical zoom the renderer groups each tree species into one instanced mesh per section. Close views retain the branch and leaf models. Distant views use the map-wide forest. The extra four hidden sections on short pans keep recently visited terrain ready for a reversal.
 - To compare rendering changes, keep the same map, starting area, viewport, graphics level, camera and shadow pass. Check both factions at close range. Test a new order during a turn, a queued group move, a pause and resume, and a return to the menu.
+
+## Landscape pass, December 2026
+
+The current priority is a more convincing rural environment at normal playing height. The 440 × 320 map keeps the designed road network, towns, bridges and passable crossings. The fields, plots and garden details are a visual interpretation of the region.
+
+- Inspect Leipalingis centre at (213, 161), the farms at (192, 87), the mixed forest at (174, 73) and the ford at (38.5, 112.5). Coordinates are in map cells.
+- Compare Standard and High from the same camera. Field boundaries and tractor tracks should stay fixed as the camera moves. The upper grass layers sample the same parcel and road masks as the ground.
+- Rotate over a curved street and follow each front path through its gate. Check that garage aprons do not create new junctions. Check a vehicle crossing at the ford and follow it back onto the bank.
+- Zoom out over (171, 110) until individual cells measure under nine screen pixels. Distant trees share batches across two-by-two blocks of sections. Small building fittings, reeds and scrub return with the tactical view. For GPU comparisons, wait for the overview to finish loading and compare like shadow passes.

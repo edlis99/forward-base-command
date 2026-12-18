@@ -1,10 +1,11 @@
 import React, { Suspense, useEffect, useMemo, useRef } from 'react';
 import { useFrame, useLoader, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
+import { PendingScenery } from './StartupGate';
 import type { TerrainCell } from '../game/types';
 import { MAP_COLS, MAP_ROWS } from '../game/constants';
 import { fbm, hash2 } from './terrainHeight';
-import { COVER_UV, meshHeight, ROAD_CLEARING, roadCell, trampleMap, TUFTS_ORDER } from './groundCover';
+import { COVER_UV, COVER_RES, grassMask, meshHeight, ROAD_CLEARING, roadCell, trampleMap, TUFTS_ORDER } from './groundCover';
 import { roadEdgeAt } from './roadMaterial';
 import { ambienceUniforms } from './ambienceUniforms';
 import { viewFocus } from './viewFocus';
@@ -73,13 +74,16 @@ function meadowCard(source: THREE.Texture): THREE.Texture {
   return texture;
 }
 
-/** Two crossed upright cards, base at the origin, one unit tall and wide; normals up, so tufts light like the meadow they grow in. */
+/** Uneven fans sharing a narrow root, leaning away from each other.
+ * An upright cross looks like a + sign from the overhead camera. */
 function tuftGeometry() {
   const g = new THREE.BufferGeometry();
   const pos: number[] = [], uv: number[] = [], nrm: number[] = [], idx: number[] = [];
-  for (const a of [.3, .3 + Math.PI / 2]) {
-    const cx = Math.cos(a) * .5, cz = Math.sin(a) * .5, base = pos.length / 3;
-    pos.push(-cx, 0, -cz, cx, 0, cz, cx, 1, cz, -cx, 1, -cz);
+  for (const [a, height, lean] of [[.3, .85, .42], [2.67, .99, .32], [4.52, .69, .36]]) {
+    const cx = Math.cos(a) * .41, cz = Math.sin(a) * .41, base = pos.length / 3;
+    const dx = -Math.sin(a) * lean, dz = Math.cos(a) * lean;
+    pos.push(-cx * .43, 0, -cz * .43, cx * .64, 0, cz * .64,
+      dx + cx, height, dz + cz, dx - cx, height * .78, dz - cz);
     uv.push(0, 0, 1, 0, 1, 1, 0, 1);
     for (let k = 0; k < 4; k++) nrm.push(0, 1, 0);
     idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
@@ -93,15 +97,16 @@ function tuftGeometry() {
 
 /**
  * Grass tufts over the meadows round the point the camera looks at, when
- * zoomed in: the CC0 Poly Haven grass card on two crossed quads per tuft,
+ * zoomed in: the CC0 Poly Haven grass card on three sloping quads per tuft,
  * thousands of them in one instanced draw. They sway in the same wind that
  * runs over the ground's meadow shading, darken towards their roots, take
  * the shadows of units and trees, and shrink away at the edge of the patch
  * and as the camera climbs, so moving the patch never pops. Positions are
  * hashed per cell, so a tuft stays where it grew when the patch moves on.
  */
-function Tufts({ terrain, highQuality }: { terrain: TerrainCell[][]; highQuality: boolean }) {
+function Tufts({ terrain, highQuality, regional }: { terrain: TerrainCell[][]; highQuality: boolean; regional: boolean }) {
   const capacity = grassLimit(highQuality);
+  const mask = useMemo(() => grassMask(terrain, regional).image, [terrain, regional]);
   const { camera } = useThree();
   const card = useLoader(THREE.TextureLoader, CARD);
   const geometry = useMemo(tuftGeometry, []);
@@ -114,7 +119,7 @@ function Tufts({ terrain, highQuality }: { terrain: TerrainCell[][]; highQuality
     // multisampling, so coverage smoothed nothing, and a material using it is not drawn opaque. Its
     // tufts' edges wrote part-transparent pixels, and the canvas is transparent, its sky a page
     // element behind it: the pale sky showed through as cream specks all over the meadows.
-    const m = new THREE.MeshLambertMaterial({ map: meadowCard(card), alphaTest: .42, side: THREE.DoubleSide, depthWrite: false });
+    const m = new THREE.MeshLambertMaterial({ map: meadowCard(card), alphaTest: .32, side: THREE.DoubleSide, depthWrite: false });
     m.onBeforeCompile = shader => {
       Object.assign(shader.uniforms, uniforms, { uTime: ambienceUniforms.uTime });
       shader.vertexShader = 'uniform float uTime;\nuniform vec2 uCentre;\nuniform float uRadius;\nuniform float uFade;\nuniform sampler2D uTrample;\nuniform vec2 uCoverUv;\nattribute float aDry;\nvarying float vTip;\nvarying float vDry;\n'
@@ -141,12 +146,13 @@ function Tufts({ terrain, highQuality }: { terrain: TerrainCell[][]; highQuality
         // (tinting the green card turned them into green, then orange, stars on the golden meadow).
         .replace('#include <color_fragment>', `#include <color_fragment>
           float tl = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
-          diffuseColor.rgb = mix(diffuseColor.rgb, tl * vec3(1.32, 1.0, 0.5), vDry);
-          diffuseColor.rgb *= min(1.0, (0.18 + 0.12 * vDry) / max(tl, 1e-4));`)
+          vec3 leaf = mix(diffuseColor.rgb, tl * vec3(.90, 1.07, .64), .46);
+          diffuseColor.rgb = mix(leaf, tl * vec3(1.18, 1.0, .56), vDry);
+          diffuseColor.rgb *= min(1.0, (0.17 + 0.074 * vDry) / max(tl, 1e-4));`)
         // Both faces of a card are lit as the meadow (normal up): the back face is not turned to the ground.
         .replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\n          normal = normalize( vNormal );');
     };
-    m.customProgramCacheKey = () => 'meadow-tufts-v11';
+    m.customProgramCacheKey = () => 'meadow-tufts-v12';
     return m;
   }, [card, uniforms]);
   useEffect(() => () => { material.map?.dispose(); material.dispose(); geometry.dispose(); }, [material, geometry]);
@@ -178,9 +184,12 @@ function Tufts({ terrain, highQuality }: { terrain: TerrainCell[][]; highQuality
       const count = Math.round(kind.count * density * patchiness);
       for (let k = 0; k < count && n < capacity; k++) {
         const px = x + hash2(x * 7.13 + k * 1.31, z * 3.71 + k * .77), pz = z + hash2(x * 2.27 + k * .93, z * 5.19 + k * 1.57);
+        // Reuse the same drive and clearing mask as the underlying grass layers.
+        const index = Math.floor(pz * COVER_RES) * mask.width + Math.floor(px * COVER_RES);
+        if (mask.data[index * 2] < 105) continue;
         // Nothing on the drawn road or its shoulder (a tuft is a few metres across).
         if (onRoadCell && roadEdgeAt(px, pz) > -ROAD_CLEARING - .03) continue;
-        const h = kind.low + (kind.high - kind.low) * hash2(px * 11.3, pz * 7.9), w = h * (.9 + .35 * hash2(px * 3.1, pz * 13.7));
+        const h = kind.low + (kind.high - kind.low) * hash2(px * 11.3, pz * 7.9), w = h * (1.04 + .45 * hash2(px * 3.1, pz * 13.7));
         const a = hash2(px * 17.1, pz * 4.3) * Math.PI, c = Math.cos(a), s = Math.sin(a);
         const y = meshHeight(terrain, px, pz) - .004;
         // Column-major: x axis (width), y axis (height), z axis (width), position.
@@ -224,8 +233,8 @@ function Tufts({ terrain, highQuality }: { terrain: TerrainCell[][]; highQuality
   return <primitive object={mesh} />;
 }
 
-export function GrassField({ terrain, highQuality }: { terrain: TerrainCell[][]; highQuality: boolean }) {
-  return <Suspense fallback={null}>
-    <Tufts key={highQuality ? 'high' : 'standard'} terrain={terrain} highQuality={highQuality} />
+export function GrassField({ terrain, highQuality, regional }: { terrain: TerrainCell[][]; highQuality: boolean; regional: boolean }) {
+  return <Suspense fallback={<PendingScenery />}>
+    <Tufts key={highQuality ? 'high' : 'standard'} terrain={terrain} highQuality={highQuality} regional={regional} />
   </Suspense>;
 }

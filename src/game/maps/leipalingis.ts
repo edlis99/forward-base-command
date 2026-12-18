@@ -759,32 +759,14 @@ export function buildLeipalingis(grid: TerrainCell[][], rand: () => number, set:
     return r < .21 ? 'barn' : r < .25 ? 'workshop' : 'house';
   };
   const deterministic = (x: number, y: number) => Math.abs(Math.sin(x * 71.17 + y * 31.63) * 43758.5) % 1;
-  /** Turn a building so its front (door side) faces the nearest street; footprint angle kept modulo 90°. */
-  const faceStreet = (x: number, y: number, angle: number) => {
-    let best: [number, number] | null = null, bestD = Infinity;
-    for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) {
-      const n = grid[y + dy]?.[x + dx];
-      if (!n || !(n.type === 'road' || n.type === 'gravel') || (dx === 0 && dy === 0)) continue;
-      const d = dx * dx + dy * dy;
-      if (d < bestD) { bestD = d; best = [dx, dy]; }
-    }
-    if (!best) return angle;
-    const len = Math.hypot(best[0], best[1]), fx = best[0] / len, fz = best[1] / len;
-    // Front is local +z; rotation `a` maps it to (-sin a, cos a). Pick the quarter turn that faces the road.
-    let choice = angle, score = -Infinity;
-    for (let k = 0; k < 4; k++) {
-      const a = angle + k * Math.PI / 2, s = -Math.sin(a) * fx + Math.cos(a) * fz;
-      if (s > score) { score = s; choice = a; }
-    }
-    return choice;
-  };
-  /** Direction of the road segment nearest to a point (cells), for lining houses up along curved streets. */
+  // Use the nearest segment on the actual curve. Looking at the first road
+  // cell in a 3x3 neighbourhood could turn a front door towards a side lot.
   const roadBoxes = LEIPALINGIS_ROADS.map(r => {
     const xs = r.points.map(p => p[0]), ys = r.points.map(p => p[1]);
     return { r, x0: Math.min(...xs) - 3, x1: Math.max(...xs) + 3, y0: Math.min(...ys) - 3, y1: Math.max(...ys) + 3 };
   });
-  const localRoadAngle = (px: number, py: number): number | null => {
-    let best = 3, angle: number | null = null;
+  const frontage = (px: number, py: number) => {
+    let best = 3, street: { angle: number; verge: number } | null = null;
     for (const { r, x0, x1, y0, y1 } of roadBoxes) {
       if (px < x0 || px > x1 || py < y0 || py > y1) continue;
       for (let i = 1; i < r.points.length; i++) {
@@ -792,10 +774,13 @@ export function buildLeipalingis(grid: TerrainCell[][], rand: () => number, set:
         const vx = bx - ax, vy = by - ay, L2 = vx * vx + vy * vy || 1;
         const t = Math.max(0, Math.min(1, ((px - ax) * vx + (py - ay) * vy) / L2));
         const d = Math.hypot(ax + vx * t - px, ay + vy * t - py);
-        if (d < best) { best = d; angle = Math.atan2(vy, vx); }
+        if (d >= best) continue;
+        best = d;
+        const turn = (ax - px) * -vy + (ay - py) * vx < 0 ? Math.PI : 0;
+        street = { angle: Math.atan2(vy, vx) + turn, verge: d - r.width / 2 };
       }
     }
-    return angle;
+    return street;
   };
   /** Big-town core (centre settlements only), where houses may share walls and fill back lots. */
   const inCore = (town: ReturnType<typeof settlementAt>, x: number, y: number) =>
@@ -813,9 +798,6 @@ export function buildLeipalingis(grid: TerrainCell[][], rand: () => number, set:
         if (n && (n.type === 'road' || n.type === 'gravel')) { street = true; break; }
       }
       if (!street) return false;
-      // Houses line up with the street they stand on (rows follow curved roads).
-      const along = localRoadAngle(x + .5, y + .5);
-      if (along !== null) angle = along + (deterministic(x + 2, y + 7) - .5) * .06;
     }
     if (designed) {
       const at = (dx: number, dy: number) => grid[y + dy]?.[x + dx];
@@ -837,9 +819,25 @@ export function buildLeipalingis(grid: TerrainCell[][], rand: () => number, set:
     if (town && (count[town.id] ?? 0) >= (town.size === 'centre' ? 320 : town.size === 'town' ? 160 : 110)) return false;
     set(grid, x, y, 'urban');
     const c = grid[y][x]; c.settlementId = town?.id;
-    c.propAngle = designed ? faceStreet(x, y, angle) : angle;
-    // Small jitter only: larger offsets pushed neighbouring houses into each other.
-    if (designed && offset) c.buildingOffset = [Math.max(-.14, Math.min(.14, offset[0])), Math.max(-.14, Math.min(.14, offset[1]))];
+    const street = designed && !back ? frontage(x + .5, y + .5) : null;
+    const inRow = inCore(town, x, y);
+    const jitter = deterministic(x + 2, y + 7) - .5;
+    c.propAngle = street ? street.angle + jitter * (inRow ? .028 : .097)
+      : designed && back ? frontage(x + .5, y + .5)?.angle ?? angle : angle;
+    if (street) {
+      // Compact street wall in the centres, longer front gardens further out.
+      // Keep every house in its own collision cell, with extra clearance for
+      // adjoining buildings. The offset is shared by smoke, trees and paths.
+      const buildingLine = (inRow ? .79 : town ? .97 : 1.24) + jitter * (inRow ? .08 : .39);
+      const shiftLimit = inRow ? .07 : .21;
+      const shift = Math.max(-shiftLimit, Math.min(shiftLimit, street.verge - buildingLine));
+      const along = (deterministic(x + 93, y + 13) - .5) * (inRow ? .065 : .20);
+      const sin = Math.sin(c.propAngle), cos = Math.cos(c.propAngle);
+      c.buildingOffset = [along * cos - shift * sin, along * sin + shift * cos];
+    } else if (designed && offset) {
+      const bound = inRow ? .06 : .14;
+      c.buildingOffset = offset.map(n => Math.max(-bound, Math.min(bound, n))) as [number, number];
+    }
     c.buildingKind = designed ? designedKind(town, x, y) : town?.id === 'didziasalis' && deterministic(x, y) > .65 ? 'barn' : 'house';
     if (town) count[town.id] = (count[town.id] ?? 0) + 1;
     // Yard details are added after all buildings, so props cannot erase frontage.

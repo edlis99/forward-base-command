@@ -35,12 +35,12 @@ import { RealisticVegetation } from './RealisticVegetation';
 import { refitInstances } from './instanceBounds';
 import { foliageMaterial } from './foliageMaterial';
 import { BUSH_FAR, BUSH_NEAR } from './bushGeometry';
-import { useCloseMode, getPixelsPerCell, resetViewLod } from './viewLod';
+import { useCloseMode, useDistMode, getPixelsPerCell, resetViewLod } from './viewLod';
 import { ViewLodDriver } from './ViewLodDriver';
 import { DistForest } from './DistForest';
 import { readGraphics, saveGraphics } from './graphicsPreference';
 import { QualityGovernor } from './QualityGovernor';
-import StartupGate from './StartupGate';
+import StartupGate, { PendingScenery } from './StartupGate';
 import { QUALITY_LEVELS } from './qualityGovernor';
 import { hedgerowBushes } from './hedgerowBushes';
 import { getTerrainAt } from '../game/terrain';
@@ -158,6 +158,7 @@ const TerrainMesh = React.memo(function TerrainMesh({ terrain, regional, highQua
 });
 
 const TerrainSection = React.memo(function TerrainSection({ terrain, regional, section, highQuality, shells }: { terrain: TerrainCell[][]; regional: boolean; section: MapSection; highQuality: boolean; shells: GrassLayers | null }) {
+  const overview = useDistMode();
   const groups = useMemo(() => {
     const byType: Record<string, { positions: [number, number, number][]; sizes: [number, number, number][] }> = {};
     for (let y = section.y; y < section.y + section.height; y++) for (let x = section.x; x < section.x + section.width; x++) {
@@ -178,8 +179,8 @@ const TerrainSection = React.memo(function TerrainSection({ terrain, regional, s
       <GroundSurface terrain={terrain} section={section} regional={regional} shells={shells} />
       <WaterSheet terrain={terrain} section={section} />
       <Bridges terrain={terrain} section={section} />
-      <ShoreReeds terrain={terrain} section={section} />
-      <GroundDetail terrain={terrain} section={section} />
+      {!overview && <ShoreReeds terrain={terrain} section={section} />}
+      {!overview && <GroundDetail terrain={terrain} section={section} />}
       {Object.entries(groups).map(([type, g]) => (
         <InstancedTerrainGroup key={type} type={type} positions={g.positions} sizes={g.sizes} />
       ))}
@@ -187,7 +188,7 @@ const TerrainSection = React.memo(function TerrainSection({ terrain, regional, s
       {/* Full forest replacement: pack-derived trees and vegetation in every forest cell. */}
       <RealisticVegetation terrain={terrain} section={section} highQuality={highQuality} />
       <HedgerowInstances terrain={terrain} section={section} />
-      <React.Suspense fallback={null}>
+      <React.Suspense fallback={<PendingScenery />}>
         <RuralBuildingsAndProps terrain={terrain} section={section} />
       </React.Suspense>
     </group>
@@ -444,11 +445,13 @@ function HedgerowInstances({ terrain, section }: { terrain: TerrainCell[][]; sec
     if (!ref.current) return;
     const tmp = new THREE.Object3D();
     const col = new THREE.Color();
-    const base = new THREE.Color('#638052');
+    const base = new THREE.Color('#586e3e');
     for (let i = 0; i < bushes.length; i++) {
       const b = bushes[i];
-      tmp.position.set(b.x, groundHeightAt(terrain, b.x, b.z) + b.sy * 0.5, b.z);
-      tmp.scale.set(b.sx * .91, b.sy * (.74 + .28 * Math.sin(b.rot * 3)), b.sz * .91);
+      // A hedge is mostly low hawthorn and hazel with the odd taller stem.
+      const rise = b.sy * (.38 + .13 * Math.sin(b.rot * 3));
+      tmp.position.set(b.x, groundHeightAt(terrain, b.x, b.z) + rise * .57, b.z);
+      tmp.scale.set(b.sx * .62, rise, b.sz * .62);
       tmp.rotation.y = b.rot;
       tmp.updateMatrix();
       ref.current.setMatrixAt(i, tmp.matrix);
@@ -459,7 +462,7 @@ function HedgerowInstances({ terrain, section }: { terrain: TerrainCell[][]; sec
     refitInstances(ref.current);
   }, [bushes, terrain]);
 
-  // Far out, a bush is a pixel or two: its smaller ball does as well (viewLod.ts).
+  // Use fewer leaf clusters at tactical zoom.
   const far = !useCloseMode();
   if (bushes.length === 0) return null;
   return (
@@ -868,7 +871,7 @@ function CaptureRing({ point, terrain }: { point: GameState['capturePoints'][num
   const x = point.pos.x / S, z = point.pos.y / S, radius = point.radius / S;
   // A fixed zone needs one terrain fit. Ownership only changes the colour.
   const ring = useMemo(() => {
-    const geometry = new THREE.RingGeometry(Math.max(.01, radius - .105), radius, 128).rotateX(-Math.PI / 2);
+    const geometry = new THREE.RingGeometry(Math.max(.01, radius - .059), radius, 128).rotateX(-Math.PI / 2);
     const pos = geometry.getAttribute('position');
     for (let i = 0; i < pos.count; i++) {
       const px = x + pos.getX(i), pz = z + pos.getZ(i);
@@ -879,7 +882,7 @@ function CaptureRing({ point, terrain }: { point: GameState['capturePoints'][num
   useEffect(() => () => ring.dispose(), [ring]);
   const color = point.owner === 'player' ? '#87d7fa' : point.owner === 'enemy' ? '#ff9b80' : '#f5cb79';
   return <mesh position={[x, 0, z]} geometry={ring} raycast={() => null}>
-    <meshBasicMaterial color={color} transparent opacity={.8} side={THREE.DoubleSide} depthWrite={false} />
+    <meshBasicMaterial color={color} transparent opacity={.61} side={THREE.DoubleSide} depthWrite={false} />
   </mesh>;
 }
 function CapturePoints({ gameStateRef }: { gameStateRef: React.MutableRefObject<GameState> }) {
@@ -1667,7 +1670,7 @@ const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, input
         <DistantHills />
         <TerrainMesh terrain={terrain} regional={gameStateRef.current.mission.mapLayout === 'leipalingis_region'} highQuality={detailedWorld} grass={level.grass} />
         <DistForest terrain={terrain} highQuality={detailedWorld} />
-        <GrassField terrain={terrain} highQuality={detailedWorld} />
+        <GrassField terrain={terrain} highQuality={detailedWorld} regional={gameStateRef.current.mission.mapLayout === 'leipalingis_region'} />
         <TrackMarks gameStateRef={gameStateRef} terrain={terrain} />
         {/* Signs, traffic lights, the roundabout's island and junction markings, by the Lithuanian road rules. */}
         {gameStateRef.current.mission.mapLayout === 'leipalingis_region' && <RoadFurniture gameStateRef={gameStateRef} terrain={terrain} />}

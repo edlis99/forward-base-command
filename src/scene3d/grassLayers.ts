@@ -6,6 +6,8 @@ import { groundTex, TILE_CELLS } from './groundTextures';
 import { COVER_UV, GRASS_LAYERS_ORDER, grassMask, MEADOW_HEIGHT, PASTURE_HEIGHT, trampleMap } from './groundCover';
 import { distanceToSection, shellFade, shellRadius } from './grassReach';
 import { viewFocus } from './viewFocus';
+import { FIELD_COLOUR } from './countryside';
+import { ROAD_GUTTER, ROAD_E_MAX } from './roadMaterial';
 
 /** Layers of grass stacked over the ground, one instance of each ground section's mesh apiece. */
 export const SHELL_LAYERS = 8;
@@ -40,13 +42,21 @@ function bladeTexture(): THREE.DataTexture {
 }
 
 /** The sward's shader: the ground drawn again as stacked layers, each keeping only the pixels where a blade reaches that high. */
-export function grassMaterial(uniforms: Record<string, THREE.IUniform>) {
+export function grassMaterial(uniforms: Record<string, THREE.IUniform>, region?: { roads: THREE.Texture; section: MapSection }) {
   // No depth written: units and rings are never hidden in the grass (see GRASS_LAYERS_ORDER). Pulled a hair towards
   // the camera so the lowest layers win the depth test against the ground they lie on, far off as well as near.
   const m = new THREE.MeshLambertMaterial({ color: '#ffffff', depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
   m.onBeforeCompile = shader => {
     Object.assign(shader.uniforms, uniforms, { uTime: ambienceUniforms.uTime });
+    if (region) {
+      const { section, roads } = region;
+      shader.uniforms.uPlan = { value: roads.userData.overlap };
+      shader.uniforms.uStreet = { value: roads };
+      shader.uniforms.uBounds = { value: new THREE.Vector4(section.x - ROAD_GUTTER, section.y - ROAD_GUTTER,
+        section.width + 2 * ROAD_GUTTER, section.height + 2 * ROAD_GUTTER) };
+    }
     shader.vertexShader = `
+      ${region ? 'attribute vec3 splatA; varying vec2 vGrassWeight;' : ''}
       uniform sampler2D uMask; uniform sampler2D uTrample; uniform vec2 uCoverUv; uniform float uPasture; uniform float uMeadow;
       uniform float uFade; uniform float uTime; uniform float uLayers; uniform vec2 uCentre; uniform float uRadius;
       varying vec3 vGround; varying float vLevel;
@@ -61,6 +71,7 @@ export function grassMaterial(uniforms: Record<string, THREE.IUniform>) {
         float h = mix(uPasture, uMeadow, grass.g) * uFade * edge * (1.0 - flattened * 0.88);
         vLevel = aShell;
         vGround = position;
+        ${region ? 'vGrassWeight = splatA.xy;' : ''}
         transformed.y += aShell * h + 0.003;
         // The meadow's wind waves lean the upper sward.
         float ph = dot(position.xz, vec2(0.83, 0.56)) * 0.9 - uTime * 1.6;
@@ -71,15 +82,23 @@ export function grassMaterial(uniforms: Record<string, THREE.IUniform>) {
       uniform sampler2D uMask; uniform sampler2D uTrample; uniform vec2 uCoverUv; uniform sampler2D uBlades; uniform float uFade;
       uniform sampler2D gGrass; uniform sampler2D gField; uniform float gTile; uniform float uTime;
       varying vec3 vGround; varying float vLevel;
-      float sHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float cHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
       float sNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
-        return mix(mix(sHash(i), sHash(i + vec2(1.0, 0.0)), u.x), mix(sHash(i + vec2(0.0, 1.0)), sHash(i + vec2(1.0, 1.0)), u.x), u.y); }
+        return mix(mix(cHash(i), cHash(i + vec2(1.0, 0.0)), u.x), mix(cHash(i + vec2(0.0, 1.0)), cHash(i + vec2(1.0, 1.0)), u.x), u.y); }
+      ${region ? 'uniform sampler2D uPlan; uniform sampler2D uStreet; uniform vec4 uBounds; varying vec2 vGrassWeight;' + FIELD_COLOUR : ''}
       ` + shader.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
         vec2 p = vGround.xz, cuv = p * uCoverUv;
         vec2 grass = texture2D(uMask, cuv).rg;
         float flattened = texture2D(uTrample, cuv).r;
         float blade = texture2D(uBlades, p * 2.0).r * 0.6 + texture2D(uBlades, mat2(0.8, -0.6, 0.6, 0.8) * p * 4.7 + 0.37).r * 0.4;
         float strand = blade * smoothstep(0.08, 0.7, grass.r) * (1.0 - flattened * 0.9) * (0.55 + 0.45 * uFade);
+        ${region ? `
+        vec2 areaUv = (p - uBounds.xy) / uBounds.zw;
+        vec4 parcel = texture2D(uPlan, areaUv);
+        vec2 stepSize = fwidth(p);
+        float roadEdge = (texture2D(uStreet, areaUv).r - .5) * ${(2 * ROAD_E_MAX).toFixed(2)};
+        strand *= (1. - smoothstep(.04, .47, parcel.a)) * (1. - smoothstep(-.19, -.08, roadEdge));
+        ` : ''}
         if (vLevel > strand) discard;
         // The same photographed grass as the ground beneath, with its meadow
         // patches, shaded deep in the sward and lighter at the tips.
@@ -96,15 +115,20 @@ export function grassMaterial(uniforms: Record<string, THREE.IUniform>) {
         shade *= 0.9 + (sNoise(p * 1.9 + 3.7) * 0.6 + sNoise(p * 4.3 + 1.1) * 0.4) * 0.2;
         float wave = sin(dot(p, vec2(0.83, 0.56)) * 0.9 - uTime * 1.6 + sNoise(p * 0.15) * 4.0);
         shade *= 1.0 + smoothstep(0.35, 1.0, wave) * smoothstep(0.25, 0.75, sNoise(p * 0.05 + vec2(uTime * 0.05, 0.0))) * 0.075;
+        ${region ? `
+        float usable = fieldCoverage(vGrassWeight, parcel.g, roadEdge);
+        col = fieldColour(p, col * shade, usable, sNoise(p * 3.85), stepSize);
+        shade = vec3(mix(parcel.b, 1., .30 * smoothstep(.03, .4, parcel.g)));
+        ` : ''}
         // Flattened grass (tracks, trodden paths) shows its paler, bent stalks.
         col *= mix(vec3(1.0), vec3(1.2, 1.12, 0.9), smoothstep(0.15, 0.7, flattened));
         diffuseColor.rgb = col * shade * mix(0.6 + flattened * 0.25, 1.1, vLevel);`);
   };
-  m.customProgramCacheKey = () => `grass-shells-v4-${SHELL_LAYERS}`;
+  m.customProgramCacheKey = () => `grass-shells-v5-${SHELL_LAYERS}-${!!region}`;
   return m;
 }
 
-/** What the ground sections share to draw their grass: one material (and the uniforms it runs on) and the layer meshes now on show. */
+/** What the ground sections share to draw their grass: a base material and its uniforms and the layer meshes now on show. */
 export interface GrassLayers {
   material: THREE.MeshLambertMaterial;
   uniforms: Record<string, THREE.IUniform>;

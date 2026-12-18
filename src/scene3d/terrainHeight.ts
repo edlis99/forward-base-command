@@ -369,6 +369,49 @@ function cellGround(c: TerrainCell, riverBed: boolean) {
   };
 }
 
+// Fords are passable mud in the simulation. Continue the stream across
+// them with ankle-deep water, without turning a whole mud disc into a pond.
+// Index only the few segments close to each crossing.
+const fordSites = geography.fords.map(([x, z]) => {
+  const runs = geography.streams.flatMap(points => points.slice(1).map(([bx, bz], k) => {
+    const [ax, az] = points[k];
+    const dx = bx - ax, dz = bz - az, length2 = dx * dx + dz * dz || 1;
+    return (px: number, pz: number) => {
+      const t = Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / length2));
+      return Math.hypot(px - ax - t * dx, pz - az - t * dz);
+    };
+  })).filter(dist => dist(x, z) < 5);
+  return { x, z, runs };
+});
+
+/** The water mesh and the unit ground sampler share this shallow channel.
+ * Interpolate the river's level from both ends of the crossing. */
+export function fordAt(terrain: TerrainCell[][], x: number, z: number) {
+  const site = fordSites.find(s => Math.abs(x - s.x) <= 3.2 && Math.abs(z - s.z) <= 3.2);
+  if (!site || !site.runs.length) return;
+  let mud = 0, water = 0;
+  for (const [c, w] of cellsAround(terrain, x, z)) {
+    if (c.type === 'mud' && !c.roadName) mud += w;
+    if (c.type === 'water') water += w;
+  }
+  if (!mud) return;
+  let dist = Infinity;
+  for (const run of site.runs) dist = Math.min(dist, run(x, z));
+  const width = geography.streamWidth * (.68 + .11 * Math.sin(x * 2.4 + z));
+  let sum = 0, weight = 0;
+  const ix = Math.floor(x), iz = Math.floor(z);
+  for (let j = iz - 4; j <= iz + 4; j++) for (let i = ix - 4; i <= ix + 4; i++) {
+    if (terrain[j]?.[i]?.type !== 'water') continue;
+    const w = 1 / (.25 + (i + .5 - x) ** 2 + (j + .5 - z) ** 2);
+    sum += waterBedHeightAt(terrain, i + .5, j + .5)! * w;
+    weight += w;
+  }
+  if (!weight) return;
+  const channel = Math.max(0, Math.min(1, (width + .58 - dist) / 1.08));
+  const bank = Math.min(1, (mud + water) * 1.5);
+  return { surface: sum / weight + WATER_DEPTH, cut: channel * bank, mud };
+}
+
 /** Land (or water) ground values from the nearest such cells, for a point with none among its own four. */
 function nearbyGround(terrain: TerrainCell[][], gx: number, gz: number, water: boolean, mode: HeightMode) {
   let w = 0, level = 0, relief = 0, elev = 0;
@@ -398,9 +441,10 @@ function heightAt(terrain: TerrainCell[][] | undefined, gx: number, gz: number, 
   }
   // The land's part of the ground apart from the water's (a river bed, and the river under a bridge).
   const land = { w: 0, level: 0, relief: 0, elev: 0 }, water = { w: 0, level: 0, relief: 0, elev: 0 };
-  let deckSum = 0;
+  let deckSum = 0, muddy = false;
   for (const [c, w] of cellsAround(terrain, gx, gz)) {
     if (w <= 0 || !c) continue;
+    if (c.type === 'mud') muddy = true;
     if (c.bridge && mode === 'deck') { deckSum += w * bridgeDeckAt(terrain, c.bridge, gx, gz); continue; }
     const riverBed = !!c.bridge && mode === 'bed', g = cellGround(c, riverBed), part = riverBed || isWater(c) ? water : land;
     part.w += w; part.level += g.level * w; part.relief += g.relief * w; part.elev += g.elev * w;
@@ -427,7 +471,17 @@ function heightAt(terrain: TerrainCell[][] | undefined, gx: number, gz: number, 
   const mid = (fbm(gx * 0.11, gz * 0.11) - 0.5) * 0.36;
   const fine = (fbm(gx * 0.45, gz * 0.45) - 0.5) * 0.06;
   // Weighted parts are linear in the weights, so land and deck parts simply add.
-  return level + elev * HILL_SCALE + (hills + mid + fine) * relief + deckSum;
+  const h = level + elev * HILL_SCALE + (hills + mid + fine) * relief + deckSum;
+  if (muddy) {
+    const ford = fordAt(terrain, gx, gz);
+    if (ford) {
+      // The bank slopes across multiple vertices. A flat shelf against
+      // the higher bank makes the shallow waterline follow the grid.
+      const shelf = ford.surface + Math.max(-.026, (.50 - ford.cut) * .19);
+      return h + Math.min(0, shelf - h) * Math.min(1, 3 * ford.cut);
+    }
+  }
+  return h;
 }
 
 /**

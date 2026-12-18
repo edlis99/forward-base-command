@@ -49,7 +49,21 @@ export function scatter(terrain: TerrainCell[][], section: MapSection, treesOnly
   };
   for (let z = section.y; z < section.y + section.height; z++)
     for (let x = section.x; x < section.x + section.width; x++) {
-      if (terrain[z][x].type !== 'forest') { villageTrees(terrain, x, z, result.broadleaf); continue; }
+      const cell = terrain[z][x];
+      if (cell.type !== 'forest') {
+        villageTrees(terrain, x, z, result.broadleaf);
+        if (!cell.roadName && !cell.yard && !cell.prop && cell.type === 'open') {
+          // A few uneven groups of young alders at the water's edge.
+          const shore = terrain[z][x - 1]?.type === 'water' || terrain[z][x + 1]?.type === 'water'
+            || terrain[z - 1]?.[x]?.type === 'water' || terrain[z + 1]?.[x]?.type === 'water';
+          if (shore && hash2(x + 33, z + 15) < .34 && fbm(x * .22, z * .22) > .43) {
+            const h = .46 + .44 * hash2(x, z + 11);
+            push('broadleaf', x, z, 63, h, h * .71);
+            result.broadleaf[result.broadleaf.length - 1].species = 'alder';
+          }
+        }
+        continue;
+      }
       // Nothing grows on a speck of land in the middle of a lake: a forest cell nearly surrounded by water.
       let wet = 0;
       for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
@@ -61,13 +75,15 @@ export function scatter(terrain: TerrainCell[][], section: MapSection, treesOnly
         || terrain[z + 1]?.[x]?.type !== 'forest'
         || terrain[z]?.[x - 1]?.type !== 'forest'
         || terrain[z]?.[x + 1]?.type !== 'forest';
-      const trees = hash2(x + 39, z + 81) < .40 ? 2 : 1;
+      const stand = fbm(x * .26, z * .26 + 19);
+      const trees = hash2(x + 39, z + 81) < .12 + .56 * stand ? 2 : 1;
       for (let n = 0; n < trees; n++) {
         if (hash2(x + n * 101, z + n * 173) < .07) continue;
         const salt = 19 + n * 31;
         const pine = hash2(x + salt, z + salt * 2) < pineProbability(x, z);
-        const size = ((pine ? 3.35 : 2.75) + hash2(x + n * 47, z + n * 63) * (pine ? 1.6 : 1.25)) * TREE_SCALE;
-        push(pine ? 'pine' : 'broadleaf', x, z, salt, size, size * (pine ? .64 : .86));
+        const maturity = (.83 + stand * .34) * (edge && hash2(x + 7, z + n * 117) < .46 ? .58 : 1);
+        const size = maturity * ((pine ? 3.35 : 2.75) + hash2(x + n * 47, z + n * 63) * (pine ? 1.6 : 1.25)) * TREE_SCALE;
+        push(pine ? 'pine' : 'broadleaf', x, z, salt, size, size * (pine ? .56 : .77));
       }
       if (treesOnly) continue;
       if (hash2(x + 427, z + 213) < (edge ? .65 : .30))

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { leafClusters } from './leafClusters';
 
 /**
  * Botanical low-/mid-poly meshes generated once per species/variant and then
@@ -96,7 +97,7 @@ function createTree(species: ForestSpecies, variant: number, detail: ForestDetai
   const isOak = species === 'oak';
   // Fruit tree: short stout trunk, low wide rounded crown (orchards and gardens).
   const isApple = species === 'apple';
-  const trunkRadius = isOak ? .063 : isApple ? .05 : isPine ? .034 : isSpruce ? .035 : .030;
+  const trunkRadius = isOak ? .042 : isApple ? .044 : isPine ? .025 : isSpruce ? .023 : .021;
   const trunkLean = (rand() - .5) * .08;
 
   const near = detail === 'near';
@@ -122,7 +123,7 @@ function createTree(species: ForestSpecies, variant: number, detail: ForestDetai
   const leafPerBranch = isSpruce ? (near ? 11 : 5)
     : isPine ? (near ? 10 : 5)
     : isOak || isApple ? (near ? 12 : 6) : (near ? 11 : 5);
-  const cardScale = near ? 1 : 1.55;
+  const cardScale = near ? 1.06 : 1.70;
   // Branch bark is darker than the trunk (birch limbs are grey, not white).
   const limbLight = species === 'birch' ? .5 : .78;
   const crownStart = isPine ? .57 : isSpruce ? .18 : isOak ? .44 : isApple ? .3 : .42;
@@ -183,7 +184,7 @@ function createTree(species: ForestSpecies, variant: number, detail: ForestDetai
         at.add(v(jx, jy, jz));
         // Each card is a leafy twig (square atlas), not a single leaf.
         const size = isPine ? [.2, .22] : isSpruce ? [.2, .24] : isOak || isApple ? [.22, .24] : [.19, .21];
-        const light = .80 + rand() * .24;
+        const light = .70 + rand() * .42;
         const spin = a + rand() * Math.PI;
         leaf.sprig(at, size[0] * cardScale * (.75 + rand() * .5), size[1] * cardScale * (.8 + rand() * .5),
           spin, (rand() - .5) * 1.7, light);
@@ -204,6 +205,15 @@ function createTree(species: ForestSpecies, variant: number, detail: ForestDetai
     const pt = v(trunkLean + Math.cos(th) * r, .84 + rand() * .15, Math.sin(th) * r);
     leaf.sprig(pt, (conifer ? .15 : .19) * cardScale, ((conifer ? .16 : .2) + t * .06) * cardScale, rand() * Math.PI * 2, (rand() - .5) * 1.2, .86 + t * .16);
   }
+  // The face of each tiny spray is a poor approximation of its light.
+  // Blend a little orientation into the normal of the enclosing crown.
+  const norm = new THREE.Vector3();
+  for (let j = 0; j < leaf.normals.length; j += 3) {
+    norm.set(leaf.positions[j] * 2.4 + leaf.normals[j] * .21,
+      .26 + .76 * (leaf.positions[j + 1] - crownStart) + Math.abs(leaf.normals[j + 1]) * .31,
+      leaf.positions[j + 2] * 2.4 + leaf.normals[j + 2] * .21).normalize();
+    norm.toArray(leaf.normals, j);
+  }
   const result = { wood: wood.build(), leaves: leaf.build() };
   result.wood.userData = { species, detail, role: 'real branching timber' };
   result.leaves.userData = { species, detail, role: 'independent botanical leaf and needle cutouts' };
@@ -221,11 +231,11 @@ export function forestGeometry(species: ForestSpecies, variant: number, detail: 
 /**
  * The far crowns: what a tree is when it is a few pixels across (the view far out, DistForest.tsx). Branches and
  * leaf cards cannot be told apart at that size, they only shimmer, so the whole tree is one closed crown of
- * about thirty triangles, lighter underneath and lit on top like the real crowns, in the colour its leaf cards
- * average to. Nothing here takes a texture, and one material draws every species.
+ * thirty triangles. Use the opaque side of the leaf atlas for grain, and
+ * turn successive whorls to break up the repeating hexagonal outline.
  */
 const CROWN_COLOUR: Record<ForestSpecies, string> = {
-  pine: '#597050', spruce: '#3a4e3c', birch: '#759048', oak: '#63793f', alder: '#55703a', apple: '#55703a',
+  pine: '#465e4f', spruce: '#314b43', birch: '#768e52', oak: '#5d753d', alder: '#496437', apple: '#526b3e',
 };
 /** [height, radius, light] of each ring of a crown, bottom to top; a radius of 0 closes the crown to a point. */
 const CROWN_PROFILE: Record<ForestSpecies, Array<[number, number, number]>> = {
@@ -243,15 +253,22 @@ export function distCrown(species: ForestSpecies): THREE.BufferGeometry {
   let geometry = crowns.get(species);
   if (geometry) return geometry;
   const base = new THREE.Color(CROWN_COLOUR[species]);
-  const positions: number[] = [], colours: number[] = [], indices: number[] = [];
+  const positions: number[] = [], colours: number[] = [], indices: number[] = [], uvs: number[] = [];
   const rings: number[][] = [];
   for (const [y, radius, light] of CROWN_PROFILE[species]) {
     const ring: number[] = [];
     for (let side = 0; side < (radius > 0 ? CROWN_SIDES : 1); side++) {
-      const angle = side / CROWN_SIDES * Math.PI * 2;
+      const layer = rings.length;
+      const angle = side / CROWN_SIDES * Math.PI * 2 + layer * .32;
+      const twist = Math.sin(side * 4.1 + layer * 4.4);
+      const r = radius * (.94 + twist * .095);
+      const ax = Math.cos(angle) * r + .042 * Math.sin(layer * 2.4);
+      const az = Math.sin(angle) * r + .031 * Math.cos(layer * 1.8);
       ring.push(positions.length / 3);
-      positions.push(Math.cos(angle) * radius, y, Math.sin(angle) * radius);
-      colours.push(base.r * light, base.g * light, base.b * light);
+      positions.push(ax, y + twist * radius * .087, az);
+      uvs.push(.235 + ax * .17, .50 + az * .33);
+      const brightness = light * (1.29 + twist * .21);
+      colours.push(base.r * brightness, base.g * brightness, base.b * brightness);
     }
     rings.push(ring);
   }
@@ -267,6 +284,7 @@ export function distCrown(species: ForestSpecies): THREE.BufferGeometry {
   geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(colours, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
   geometry.computeBoundingSphere();
@@ -279,7 +297,7 @@ export function distCrown(species: ForestSpecies): THREE.BufferGeometry {
  * At tactical zoom the branches are smaller than a pixel, but the gaps
  * between their tips are visible. Model the mass of each bough as a separate,
  * irregular whorl. The trunk, shadowed skirts and sunlit tips form one mesh.
- * All species use one opaque material and a mipmapped leaf pattern.
+ * All species share an opaque interior and cutout branch tips.
  */
 const middleTrees = new Map<ForestSpecies, THREE.BufferGeometry>();
 export function middleTree(species: ForestSpecies): THREE.BufferGeometry {
@@ -302,15 +320,20 @@ export function middleTree(species: ForestSpecies): THREE.BufferGeometry {
     writer.colors[k * 3 + 2] *= base.b;
     return k;
   };
+  // Opaque mass inside, broken leaf clusters at the outermost tips. Two
+  // sprays tilted in different directions cost four triangles per branch.
+  const sprays: [number, number, number, number, number, number][] = [];
   const bough = (x: number, y: number, z: number, radius: number, rise: number, rotation: number, sides: number) => {
-    const light = (.64 + y * .65) * (.91 + rand() * .28);
-    const top = vertex(v(x * .74, y + rise, z * .74), v(x, 1, z), light * 1.57);
-    const bottom = vertex(v(x * .56, y - rise * .49, z * .56), v(x, -.6, z), light * .56);
+    const light = (.49 + y * .70) * (.89 + rand() * .32);
+    sprays.push([x, y, z, radius, rotation, light]);
+    radius *= .78;
+    const top = vertex(v(x * .94, y + rise, z * .94), v(x * .3, 1, z * .3), light * 1.57);
+    const bottom = vertex(v(x * .92, y - rise * .49, z * .92), v(x * .35, -1, z * .35), light * .56);
     const first = top + 2;
     for (let i = 0; i < sides; i++) {
       const a = rotation + Math.PI * 2 * (i + rand() * .19) / sides;
       const dx = Math.cos(a), dz = Math.sin(a);
-      const r = radius * (.77 + .4 * rand());
+      const r = radius * (.78 + .38 * rand());
       const point = v(x + r * dx, y + rise * (rand() - .5) * .46, z + r * dz);
       const n = v(dx + x, .19 + rand() * .45, dz + z);
       const j = vertex(point, n, light * (.74 + rand() * .44));
@@ -319,16 +342,34 @@ export function middleTree(species: ForestSpecies): THREE.BufferGeometry {
     }
   };
 
-  const count = spruce ? 13 : conifer ? 11 : oak ? 10 : 9;
+  const count = spruce ? 10 : conifer ? 9 : 8;
   for (let i = 0; i < count; i++) {
     const t = i / count, a = i * golden;
     const spread = profile[1][1] * (conifer ? (spruce ? 1.25 : .91) * (1 - t * .79) : 1 - t * t * .44);
     const offset = spread * (.43 + .19 * rand());
     const height = profile[0][0] + (.84 - profile[0][0]) * t + rand() * .045;
     bough(Math.cos(a) * offset, height, Math.sin(a) * offset,
-      spread * (conifer ? .52 : .59), (conifer ? .2 : .24) * (1 - .5 * t), a, conifer ? 4 : 5);
+      spread * (conifer ? .52 : .59), (conifer ? .2 : .24) * (1 - .5 * t), a, conifer ? 3 : 4);
   }
-  bough(.018, .805, -.012, spruce ? .15 : pine ? .22 : oak ? .34 : .26, .195, 1, 7);
+  bough(.018, .805, -.012, spruce ? .15 : pine ? .22 : oak ? .34 : .26, .195, 1, 6);
+  for (let j = 0; j < writer.uv.length; j += 2) writer.uv[j] = Math.max(.02, Math.min(.48, .25 + .29 * (writer.uv[j] - .15)));
+  for (const [x, y, z, size, a, light] of sprays) {
+    for (const side of [-1, 1]) {
+      const begin = writer.positions.length / 3;
+      const reach = oak || apple ? .97 : 1.10;
+      const p = v(x * reach, y + size * (.14 + rand() * .16), z * reach);
+      const ang = a + side * (.33 + rand() * .38);
+      writer.sprig(p, size * (conifer ? 1.86 : 1.68), size * (conifer ? 1.71 : 1.60),
+        ang, -1.11 + side * .43, light * (1.12 + rand() * .88));
+      for (let j = begin; j < begin + 4; j++) {
+        writer.uv[2 * j] = .512 + writer.uv[2 * j] * .477;
+        writer.positions[3 * j + 1] = Math.min(.996, writer.positions[3 * j + 1]);
+        writer.colors[j * 3] *= base.r;
+        writer.colors[j * 3 + 1] *= base.g;
+        writer.colors[j * 3 + 2] *= base.b;
+      }
+    }
+  }
   const result = writer.build();
   result.userData = { species, detail: 'tactical' };
   middleTrees.set(species, result);
@@ -355,4 +396,30 @@ export function boughTexture() {
   map.magFilter = THREE.LinearFilter;
   map.needsUpdate = true;
   return map;
+}
+
+
+export const clusterMap = leafClusters(boughTexture());
+
+/** Shadow-only branches at the same height and spread as the far crown.
+ * Open gaps between the boughs and alpha-test leaf tips into the shadow map
+ * instead of projecting the whole closed polygon onto roads and rooftops. */
+const shadowBranches = new WeakMap<THREE.BufferGeometry, THREE.BufferGeometry>();
+export function crownShadow(crown: THREE.BufferGeometry) {
+  const cached = shadowBranches.get(crown);
+  if (cached) return cached;
+  const profile = CROWN_PROFILE[crown.userData.species as ForestSpecies];
+  const writer = new MeshWriter();
+  for (let layer = 0; layer < 3; layer++) {
+    const [y, radius] = profile[layer];
+    for (let k = 0; k < 5; k++) {
+      const a = k * Math.PI * .4 + layer * 1.21;
+      const tip = v(Math.cos(a) * radius * .43, y, Math.sin(a) * radius * .43);
+      writer.sprig(tip, radius * 1.15, radius * 1.45, a + 1.57, -1.2 + k * .13, 1);
+    }
+  }
+  for (let k = 0; k < writer.uv.length; k += 2) writer.uv[k] = .51 + writer.uv[k] * .48;
+  const result = writer.build();
+  shadowBranches.set(crown, result);
+  return result;
 }

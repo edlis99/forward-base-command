@@ -1,16 +1,18 @@
 import React, { useMemo, useEffect } from 'react';
 import * as THREE from 'three';
+import { PendingScenery } from './StartupGate';
 import { TerrainCell } from '../game/types';
 import { settlementAt } from '../game/maps/settlements';
 import { MAP_COLS, MAP_ROWS } from '../game/constants';
 import { MapSection } from './mapSections';
-import { createRoadData, landscapeMaterial } from './roadMaterial';
+import { createRoadData, drivewayFor, landscapeMaterial, roadEdgeAt } from './roadMaterial';
+import { houseLot } from './parcelMask';
 import { makeGrainTexture } from './materials';
 import { buildGroundGeometry } from './groundGeometry';
 import { SectionShells } from './GrassShells';
 import type { GrassLayers } from './grassLayers';
 import { COVER_UV, grassMask, GROUND_ORDER } from './groundCover';
-import { groundHeightAt, hash2, smoothShoreShare, spillPast, WATER_DEPTH, waterBedHeightAt } from './terrainHeight';
+import { fordAt, groundHeightAt, hash2, smoothShoreShare, spillPast, WATER_DEPTH, waterBedHeightAt } from './terrainHeight';
 import { useLakeWaterMaterial } from './LakeWaterMaterial';
 import { refitInstances } from './instanceBounds';
 import { foliageMaterial } from './foliageMaterial';
@@ -46,7 +48,7 @@ export function GroundSurface({ terrain, section, regional = false, shells = nul
       <mesh geometry={geometry} receiveShadow raycast={() => null} renderOrder={GROUND_ORDER}>
         <primitive object={material} attach="material" />
       </mesh>
-      {shells && <SectionShells geometry={geometry} section={section} shells={shells} />}
+      {shells && <SectionShells geometry={geometry} section={section} roads={roads} shells={shells} />}
     </>
   );
 }
@@ -70,7 +72,8 @@ export function WaterSheet({ terrain, section }: { terrain: TerrainCell[][]; sec
     const shores: number[] = [];
     // Bridge decks span the water: the sheet runs on underneath them.
     const isWater = (x: number, y: number) =>
-      x >= 0 && y >= 0 && x < W && y < H && (terrain[y][x].type === 'water' || !!terrain[y][x].bridge);
+      x >= 0 && y >= 0 && x < W && y < H && (terrain[y][x].type === 'water' || !!terrain[y][x].bridge ||
+        (terrain[y][x].type === 'mud' && !!fordAt(terrain, x + .5, y + .5)));
     const nearWater = (x: number, y: number) => {
       for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (isWater(x + dx, y + dy)) return true;
       return false;
@@ -97,16 +100,37 @@ export function WaterSheet({ terrain, section }: { terrain: TerrainCell[][]; sec
       const key = j * 4096 + i;
       let c = corners.get(key);
       if (c !== undefined) return c;
-      const px = i / 2, pz = j / 2, level = cornerLevel(px, pz);
-      if (level === undefined) { corners.set(key, null); return null; }
-      const wet = cornerWetness(px, pz), ground = groundHeightAt(terrain, px, pz);
+      const px = i / 2, pz = j / 2;
+      const ford = fordAt(terrain, px, pz);
+      const level = ford?.surface ?? cornerLevel(px, pz);
+      const ground = groundHeightAt(terrain, px, pz);
+      if (level === undefined) {
+        // A ford can be several cells from deep water. Keep its dry rim
+        // below the bank instead of dropping a whole quad at the last corner.
+        for (let z = Math.floor(pz) - 1; z <= Math.ceil(pz); z++) for (let x = Math.floor(px) - 1; x <= Math.ceil(px); x++) {
+          if (terrain[z]?.[x]?.type !== 'mud') continue;
+          c = [ground - .055, 1];
+          corners.set(key, c);
+          return c;
+        }
+        corners.set(key, null);
+        return null;
+      }
+      const wet = Math.max(cornerWetness(px, pz), Math.min(1, (ford?.cut ?? 0) * 1.8));
       // On dry corners tuck the sheet under the bank: it never floats over grass. Corners that are mostly
       // water (narrow rivers too) hold the true surface, blending between over the shore.
       const hold = Math.max(0, Math.min(1, (wet - .4) / .4)), tucked = Math.min(level, ground - 0.08 + wet * 0.16);
-      const height = tucked + (level - tucked) * hold * hold * (3 - 2 * hold);
+      let height = tucked + (level - tucked) * hold * hold * (3 - 2 * hold);
+      if (ford && ford.cut < .7) {
+        // Let the river intersect the inclined banks between vertices.
+        const margin = ground + (ford.cut - .50) * .112;
+        height += (margin - height) * Math.min(1, ford.mud * 2);
+      }
       // How shallow the water is: 1 at the waterline, 0 from about a fifth of a cell deep.
       const depth = Math.max(0, Math.min(1, (height - ground) / 0.22));
-      c = [height, 1 - depth * depth * (3 - 2 * depth)];
+      // Values over one let the water material expose the muddy bed at a crossing.
+      const crossing = ford ? ford.mud * Math.min(1, ford.cut * 1.5) : 0;
+      c = [height, 1 - depth * depth * (3 - 2 * depth) + crossing];
       corners.set(key, c);
       return c;
     };
@@ -123,7 +147,9 @@ export function WaterSheet({ terrain, section }: { terrain: TerrainCell[][]; sec
             positions.push(spillPast(ci / 2, W), quad[k]![0], spillPast(cj / 2, H));
             shores.push(quad[k]![1]);
           });
-          indices.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
+          // Match the ground diagonal so the shallow sheet does not cut through the bed.
+          if ((i + j) % 2 === 0) indices.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
+          else indices.push(base, base + 2, base + 3, base, base + 3, base + 1);
           base += 4;
         }
       }
@@ -139,7 +165,7 @@ export function WaterSheet({ terrain, section }: { terrain: TerrainCell[][]; sec
 
   useEffect(() => () => geometry?.dispose(), [geometry]);
   if (!geometry) return null;
-  return <React.Suspense fallback={null}>
+  return <React.Suspense fallback={<PendingScenery />}>
     <LakeSurface geometry={geometry} />
   </React.Suspense>;
 }
@@ -148,13 +174,13 @@ export function WaterSheet({ terrain, section }: { terrain: TerrainCell[][]; sec
 function reedClumpGeometry() {
   const pos: number[] = [], color: number[] = [];
   const base = new THREE.Color('#4d5a30'), tip = new THREE.Color('#a9a463');
-  for (let i = 0; i < 11; i++) {
-    const a = i * 2.4, lean = .1 + hash2(i, 3) * .2, h = .65 + hash2(i, 7) * .5, w = .05;
+  for (let i = 0; i < 8; i++) {
+    const a = i * 2.4, lean = .17 + hash2(i, 3) * .25, h = .46 + hash2(i, 7) * .55, w = .033;
     const ox = Math.cos(a) * .06, oz = Math.sin(a) * .06;
     const tx = ox + Math.cos(a) * lean, tz = oz + Math.sin(a) * lean;
     const px = -Math.sin(a) * w, pz = Math.cos(a) * w;
-    // Tapered blade: two triangles meeting at the tip.
-    const v = [[ox - px, 0, oz - pz], [ox + px, 0, oz + pz], [tx, h, tz], [ox + px, 0, oz + pz], [ox - px, 0, oz - pz], [tx, h, tz]];
+    // One tapered blade. The shared material already draws both faces.
+    const v = [[ox - px, 0, oz - pz], [ox + px, 0, oz + pz], [tx, h, tz]];
     for (const [x, y, z] of v) {
       pos.push(x, y, z);
       const c = base.clone().lerp(tip, y / h);
@@ -178,19 +204,19 @@ export function ShoreReeds({ terrain, section }: { terrain: TerrainCell[][]; sec
     const wet = (x: number, y: number) => terrain[y]?.[x]?.type === 'water';
     for (let y = section.y; y < section.y + section.height; y++) for (let x = section.x; x < section.x + section.width; x++) {
       const c = terrain[y][x];
-      if (c.type === 'water' || c.roadName || c.bridge || c.yard || c.type === 'urban' || c.type === 'sandbag') continue;
+      if (c.type === 'water' || c.type === 'mud' || c.roadName || c.bridge || c.yard || c.type === 'urban' || c.type === 'sandbag') continue;
       // Lean the clumps towards the neighbouring water.
       let wx = 0, wz = 0;
       for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (wet(x + dx, y + dy)) { wx += dx; wz += dy; }
       if (!wx && !wz && ![-1, 0, 1].some(dy => [-1, 0, 1].some(dx => wet(x + dx, y + dy)))) continue;
-      const n = hash2(x * 3.1, y * 1.7) < .6 ? 3 : 2;
+      const n = hash2(x * .37, y * .21) < .74 ? 10 : 5;
       for (let i = 0; i < n; i++) {
         if (hash2(x + i * 13, y + i * 29) < .28) continue;
         const l = Math.hypot(wx, wz) || 1;
         out.push({
-          x: x + .5 + (wx / l) * .3 + (hash2(x + i, y + 5) - .5) * .5,
+          x: x + .5 + (wx / l) * .32 + (hash2(x + i, y + 5) - .5) * .5,
           z: y + .5 + (wz / l) * .3 + (hash2(x + 7, y + i) - .5) * .5,
-          s: .38 + hash2(x + i * 5, y * 3) * .32, rot: hash2(x * 7 + i, y) * Math.PI * 2,
+          s: .105 + hash2(x + i * 5, y * 3) * .118, rot: hash2(x * 7 + i, y) * Math.PI * 2,
         });
       }
     }
@@ -218,20 +244,45 @@ export function GroundDetail({ terrain, section }: { terrain: TerrainCell[][]; s
   const props = useMemo(() => {
     const out: Array<{ x: number; z: number; sx: number; sy: number; sz: number; rot: number; tint: number; kind: number }> = [];
     for (let y = section.y; y < section.y + section.height; y++) for (let x = section.x; x < section.x + section.width; x++) {
-      const t = terrain[y][x].type;
+      const cell = terrain[y][x], t = cell.type;
+      // One low, clipped boundary along a side of the front garden. Use
+      // the same instanced shrub batch as the scrub along the fields.
+      if (t === 'urban' && (cell.buildingKind === 'house' || cell.buildingKind === 'brick')
+        && hash2(x + 31, y + 71) < .68) {
+        const drive = drivewayFor(terrain, cell);
+        if (!drive) continue;
+        const lot = houseLot(cell, x, y, drive);
+        const cos = Math.cos(lot.angle), sin = Math.sin(lot.angle);
+        const side = lot.gateX > 0 ? -1 : 1;
+        const along = side * (lot.halfWidth - .035);
+        const tint = .65 + .32 * hash2(x + 5, y + 40);
+        for (let k = 0; k < 10; k++) {
+          const depth = -.32 + k * .142;
+          if (depth > lot.front - .04) break;
+          const px = lot.x + cos * along - sin * depth, pz = lot.z + sin * along + cos * depth;
+          const n = terrain[Math.floor(pz)]?.[Math.floor(px)];
+          if (!n || (n !== cell && (n.yard || n.prop || n.bridge || !(n.type === 'open' || n.roadName)))) continue;
+          if (roadEdgeAt(px, pz) > -.20) continue;
+          const scale = .067 + .024 * hash2(x - k, y + 8);
+          out.push({ x: px, z: pz, sx: .05, sy: scale, sz: .080, rot: -lot.angle, tint, kind: 1 });
+        }
+        continue;
+      }
       if (t !== 'open' && t !== 'gravel' && t !== 'mud' && t !== 'crater' && t !== 'rubble') continue;
       // Not on a road's verge or shoulder, nor in a town's or village's streets: those are kept clear.
-      if (terrain[y][x].roadName || settlementAt(x + .5, y + .5)) continue;
+      if (cell.roadName || cell.yard || cell.prop || settlementAt(x + .5, y + .5) || (t === 'mud' && fordAt(terrain, x + .5, y + .5))) continue;
+      const fringe = [terrain[y]?.[x - 1], terrain[y]?.[x + 1], terrain[y - 1]?.[x], terrain[y + 1]?.[x]]
+        .some(c => c && (c.type === 'hedgerow' || c.type === 'forest' || c.type === 'water'));
       const roll = hash2(x * 1.3, y * 2.7);
-      if (roll > (t === 'open' ? 0.035 : 0.08)) continue;
+      if (roll > (fringe ? .52 : t === 'open' ? .003 : .07)) continue;
       const a = hash2(x * 4.1, y * 6.7), b = hash2(x * 8.3, y * 1.9);
-      const kind = a < 0.55 ? 0 : 1; // 0 = rock, 1 = scrub
+      const kind = a < (fringe ? .045 : .3) ? 0 : 1; // 0 = rock, 1 = scrub
       out.push({
         x: x + 0.15 + a * 0.7,
         z: y + 0.15 + b * 0.7,
-        sx: 0.12 + a * 0.2,
-        sy: 0.08 + b * 0.16,
-        sz: 0.12 + b * 0.2,
+        sx: .075 + a * .15,
+        sy: .047 + b * .117,
+        sz: .061 + b * .143,
         rot: a * Math.PI * 2,
         tint: 0.8 + b * 0.4,
         kind,
@@ -244,7 +295,7 @@ export function GroundDetail({ terrain, section }: { terrain: TerrainCell[][]; s
   const scrubRef = React.useRef<THREE.InstancedMesh>(null);
   const rocks = useMemo(() => props.filter(p => p.kind === 0), [props]);
   const scrub = useMemo(() => props.filter(p => p.kind === 1), [props]);
-  // Far out, a bush is a pixel or two: its smaller ball does as well (viewLod.ts).
+  // Use fewer leaf clusters at tactical zoom.
   const far = !useCloseMode();
 
   React.useEffect(() => {
@@ -264,10 +315,10 @@ export function GroundDetail({ terrain, section }: { terrain: TerrainCell[][]; s
       refitInstances(rockRef.current);
     }
     if (scrubRef.current) {
-      const base = new THREE.Color('#677c3a');
+      const base = new THREE.Color('#606f3c');
       scrub.forEach((p, i) => {
         tmp.position.set(p.x, groundHeightAt(terrain, p.x, p.z) + p.sy * 0.6, p.z);
-        tmp.scale.set(p.sx * 1.4, p.sy * 1.6, p.sz * 1.4);
+        tmp.scale.set(p.sx * 1.38, p.sy * 1.17, p.sz * 1.48);
         tmp.rotation.set(0, p.rot, 0);
         tmp.updateMatrix();
         scrubRef.current!.setMatrixAt(i, tmp.matrix);
@@ -282,8 +333,8 @@ export function GroundDetail({ terrain, section }: { terrain: TerrainCell[][]; s
     <group>
       {rocks.length > 0 && (
         <instancedMesh key={`r${rocks.length}`} ref={rockRef} args={[undefined, undefined, rocks.length]} castShadow receiveShadow raycast={() => null}>
-          <dodecahedronGeometry args={[1, 0]} />
-          <meshStandardMaterial flatShading roughness={1} />
+          <icosahedronGeometry args={[1, 1]} />
+          <meshStandardMaterial roughness={1} />
         </instancedMesh>
       )}
       {scrub.length > 0 && (

@@ -5,13 +5,13 @@ import { LEIPALINGIS_ROADS, MapRoad } from '../game/maps/leipalingis';
 import { groundTex, SURFACES, TILE_CELLS } from './groundTextures';
 import { ambienceUniforms } from './ambienceUniforms';
 import { builtRoundabouts, trafficPlan } from './roadRules';
+import { FIELD_COLOUR } from './countryside';
+import { parcelMask, type Driveway } from './parcelMask';
 import { roadExits } from './roadExits';
 
 // Each section's road data reaches this far past its edges, so filtering
 // never reveals a seam at section borders.
 export const ROAD_GUTTER = 2;
-
-interface Driveway { from: [number, number]; to: [number, number]; paved: boolean }
 
 /** Road centre-line segments bucketed on a coarse grid, for nearest-street lookups. */
 const BUCKET = 4;
@@ -59,6 +59,11 @@ function nearestStreet(px: number, pz: number, range: number) {
 }
 
 const drivewayCache = new WeakMap<TerrainCell[][], Driveway[]>();
+const access = new WeakMap<TerrainCell, Driveway>();
+export function drivewayFor(terrain: TerrainCell[][], cell: TerrainCell) {
+  if (!drivewayCache.has(terrain)) allDriveways(terrain);
+  return access.get(cell);
+}
 /**
  * Driveways: each village and town house that faces a street gets a short
  * drive from its front door straight to that street, ending at the road's
@@ -73,7 +78,7 @@ function allDriveways(terrain: TerrainCell[][]) {
   drives = [];
   for (let y = 0; y < terrain.length; y++) for (let x = 0; x < terrain[0].length; x++) {
     const c = terrain[y][x];
-    if (c.type !== 'urban' || !c.settlementId || c.buildingKind === 'barn' || c.buildingKind === 'church') continue;
+    if (c.type !== 'urban' || c.buildingKind === 'barn') continue;
     const a = c.propAngle ?? 0, fx = -Math.sin(a), fz = Math.cos(a);
     const sx = x + .5 + (c.buildingOffset?.[0] ?? 0) + fx * .2, sz = y + .5 + (c.buildingOffset?.[1] ?? 0) + fz * .2;
     const street = nearestStreet(sx, sz, 2.4);
@@ -92,7 +97,11 @@ function allDriveways(terrain: TerrainCell[][]) {
       // Its own cell only on the way out: a road edge inside the house's own cell needs no drive.
       if (!n || n.type === 'water' || (n.type === 'urban' && (n !== c || k === steps))) clear = false;
     }
-    if (clear) drives.push({ from: [sx, sz], to: [ex, ez], paved: c.buildingKind === 'brick' || c.buildingKind === 'block' });
+    if (clear) {
+      const drive: Driveway = { from: [sx, sz], to: [ex, ez], paved: c.buildingKind !== 'house' };
+      drives.push(drive);
+      access.set(c, drive);
+    }
   }
   drivewayCache.set(terrain, drives);
   return drives;
@@ -236,11 +245,9 @@ export function createRoadData(section: MapSection, terrain?: TerrainCell[][]): 
   const W = (section.width + ROAD_GUTTER * 2) * ROAD_RES, H = (section.height + ROAD_GUTTER * 2) * ROAD_RES, n = W * H;
   const x1 = ox + W / ROAD_RES, z1 = oz + H / ROAD_RES;
   const lines = roadNetwork().filter(l => l.maxX + l.hw + ROAD_E_MAX >= ox && l.minX - l.hw - ROAD_E_MAX <= x1 && l.maxZ + l.hw + ROAD_E_MAX >= oz && l.minZ - l.hw - ROAD_E_MAX <= z1);
-  if (terrain) drivewaysIn(terrain, ox, oz, x1, z1).forEach((d, k) => lines.push({
-    pts: [d.from, d.to], s: [0, 0], hw: d.paved ? .1 : .09, kind: d.paved ? 3 : 2, id: -1 - k,
-    minX: Math.min(d.from[0], d.to[0]), maxX: Math.max(d.from[0], d.to[0]), minZ: Math.min(d.from[1], d.to[1]), maxZ: Math.max(d.from[1], d.to[1]),
-    ends: [{ s: 0, step: 0 }, { s: 0, step: 0 }],
-  }));
+  // House access is an apron on the lot, never a road junction. Include
+  // drives starting across a section boundary (a drive is at most 2.5 cells).
+  const drives = terrain ? drivewaysIn(terrain, ox - 3, oz - 3, x1 + 3, z1 + 3) : [];
   const edge = new Float32Array(n).fill(-ROAD_E_MAX), score = new Float32Array(n).fill(-Infinity);
   const across = new Float32Array(n), dash = new Float32Array(n).fill(1), kind = new Uint8Array(n);
   const owner = new Int32Array(n).fill(0x7fffffff), dirX = new Float32Array(n), dirZ = new Float32Array(n);
@@ -328,7 +335,7 @@ export function createRoadData(section: MapSection, terrain?: TerrainCell[][]): 
   for (let i = 0; i < n; i++) if (Math.abs(across[i]) > .9) dash[i] = 1;
   // The overlap, blurred over a few metres so wear fades out smoothly into it (a sharp
   // mask drew the texels' blocks; each road's own lane wear drew streaks across it).
-  for (let i = 0; i < n; i++) if (owner[i] >= 100000) junction[i] = 1;
+  for (let i = 0; i < n; i++) if (owner[i] >= 100000 && owner[i] !== 0x7fffffff) junction[i] = 1;
   const blurred = blur(junction, W, H, 4);
   const mask = new Uint8Array(n);
   for (let i = 0; i < n; i++) mask[i] = Math.round(255 * Math.min(1, blurred[i] * 1.6));
@@ -343,7 +350,8 @@ export function createRoadData(section: MapSection, terrain?: TerrainCell[][]): 
   texture.minFilter = THREE.LinearMipmapLinearFilter; texture.magFilter = THREE.LinearFilter;
   texture.generateMipmaps = true; texture.anisotropy = 4;
   texture.needsUpdate = true;
-  const overlap = new THREE.DataTexture(mask, W, H, THREE.RedFormat, THREE.UnsignedByteType);
+  const land = parcelMask(terrain, drives, mask, ox, oz, W, H, ROAD_RES);
+  const overlap = new THREE.DataTexture(land, W, H, THREE.RGBAFormat, THREE.UnsignedByteType);
   overlap.minFilter = THREE.LinearMipmapLinearFilter; overlap.magFilter = THREE.LinearFilter;
   overlap.generateMipmaps = true; overlap.needsUpdate = true;
   texture.userData.overlap = overlap;
@@ -438,6 +446,7 @@ export function landscapeMaterial(_grain: THREE.Texture, roads: THREE.Texture | 
       + 'float rGauss(float x) { return exp(-x * x); }\n'
       + 'float cNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);\n'
       + '  return mix(mix(cHash(i), cHash(i + vec2(1.0, 0.0)), u.x), mix(cHash(i + vec2(0.0, 1.0)), cHash(i + vec2(1.0, 1.0)), u.x), u.y); }\n'
+      + (roadData ? FIELD_COLOUR : '')
       + (roadData ? 'uniform sampler2D roadData;\nuniform sampler2D roadOverlap;\nuniform sampler2D asphaltNormal;\nuniform sampler2D gravelNormal;\nvarying vec2 campaignUv;\n' : '')
       + (ribbon ? 'uniform sampler2D asphaltNormal;\nuniform sampler2D gravelNormal;\nvarying vec4 vRoadA;\nvarying float vRoadF;\n' : '')
       + (grass ? 'uniform sampler2D gCover;\nuniform vec2 gCoverUv;\n' : '')
@@ -519,7 +528,7 @@ export function landscapeMaterial(_grain: THREE.Texture, roads: THREE.Texture | 
         }`);
     }
   };
-  material.customProgramCacheKey = () => `polyhaven-landscape-v11-${roadData ? 'r' : ribbon ? 'b' : 'n'}${grass ? 'g' : ''}${flat !== undefined ? `f${flat}` : ''}`;
+  material.customProgramCacheKey = () => `polyhaven-landscape-v12-${roadData ? 'r' : ribbon ? 'b' : 'n'}${grass ? 'g' : ''}${flat !== undefined ? `f${flat}` : ''}`;
   return material;
 }
 
@@ -551,6 +560,24 @@ const roadSurfaceGlsl = (ribbon: boolean) => `
       float rE = (rd.r - 0.5) * ${(2 * ROAD_E_MAX).toFixed(2)};
       float rAcross = (rd.g - 0.5) * 4.0;`}
       vec2 rw = gUv / gTile;
+      ${ribbon ? 'vec4 region = vec4(0.,0.,1.,0.);' : `
+      vec4 region = texture2D(roadOverlap, campaignUv);
+      float openLand = fieldCoverage(vSplatA.xy, region.g, rE);
+      float textureNoise = cNoise(rw * 3.85);
+      vec3 sward = fieldColour(rw, diffuseColor.rgb, openLand, textureNoise, fwidth(rw));
+      diffuseColor.rgb = mix(diffuseColor.rgb, sward, smoothstep(.03, .68, vSplatA.x + vSplatA.y));
+      // Borders, gardens and the old turf by houses, with mottled gravel on
+      // driveways. Keep contact shadows under foliage and buildings in Standard.
+      float built = smoothstep(.03, .40, region.g);
+      float garden = built * (1. - smoothstep(.81, 1., region.b));
+      float soilLight = dot(diffuseColor.rgb, vec3(.24,.62,.14));
+      vec3 lawn = vec3(.128,.18,.083) * clamp(.57 + soilLight * 2.6,.68,1.35);
+      diffuseColor.rgb = mix(diffuseColor.rgb, lawn, garden * .81);
+      vec3 gravelYard = mix(vec3(.24,.192,.139), vec3(.315,.308,.272), region.g);
+      gravelYard *= .82 + .26 * textureNoise + .26 * soilLight;
+      diffuseColor.rgb = mix(diffuseColor.rgb, gravelYard, smoothstep(.055,.88, region.a));
+      diffuseColor.rgb *= mix(region.b, 1., .30 * built);
+      `}
       // Derivatives outside any branch: cells per pixel, and the edge distance's rate.
       float rPx = length(fwidth(rw));
       float rAA = max(fwidth(rE), 1e-4);
@@ -566,7 +593,8 @@ const roadSurfaceGlsl = (ribbon: boolean) => `
         // Asphalt crumbles a little at its edge; gravel and tracks fray into the grass.
         float Ec = rE + fray * mix(0.08, 0.03, paved);
         float carriage = smoothstep(-rAA, rAA, Ec);
-        float shoulderW = mix(0.035, 0.075, paved) * (1.0 - track);
+        float kerb = smoothstep(.61,.86,region.g) * paved;
+        float shoulderW = mix(mix(.032, .072, paved), .133, kerb) * (1. - track);
         float shoulder = smoothstep(-rAA, rAA, rE + shoulderW + (n1 - 0.5) * 0.06 + (n2 - 0.5) * 0.02) * (1.0 - carriage);
         vec3 ground = diffuseColor.rgb;
         // The road's half width here, and how far from its centre line (cells).
@@ -576,12 +604,14 @@ const roadSurfaceGlsl = (ribbon: boolean) => `
         vec3 aT = texture2D(gDiff5, rw * 1.9).rgb * 0.6 + texture2D(gDiff5, mat2(0.8, -0.6, 0.6, 0.8) * rw * 0.53 + 0.4).rgb * 0.4;
         float aL = clamp(dot(aT, vec3(0.333)) / 0.06, 0.6, 1.5);
         float age = cNoise(rw * 0.31 + 7.0) * 0.7 + cNoise(rw * 0.9 + 3.0) * 0.3;
-        vec3 asphalt = vec3(0.118, 0.12, 0.117) * mix(0.82, 1.12, age) * mix(1.0, aL, 0.55);
+        vec3 asphalt = vec3(.098,.103,.106) * mix(.76, 1.25, age) * mix(1.0, aL, .69);
+        float repair = smoothstep(.61,.68,cNoise(rw * 1.48 + 11.) + .085 * fray);
+        asphalt *= (1. - .167 * repair) * (.93 + .14 * n2);
         // Wheels polish two paths in each lane; oil drips darken the middle of it. Fading out
         // where roads overlap or go round: there is no one lane there.
-        float lanes = ${ribbon ? '1.0' : '1.0 - smoothstep(0.0, 0.2, texture2D(roadOverlap, campaignUv).r)'};
+        float lanes = 1.0 - smoothstep(0.0, 0.2, region.r);
         float wheels = mix(rGauss((a - 0.45) / 0.15), rGauss((a - 0.29) / 0.09) + rGauss((a - 0.71) / 0.09), marked) * lanes;
-        asphalt *= 1.0 + wheels * 0.11;
+        asphalt *= 1.0 + wheels * 0.19;
         float oil = mix(rGauss(a / 0.12), rGauss((a - 0.5) / 0.07), marked) * (0.5 + 0.5 * n1) * lanes;
         asphalt *= 1.0 - oil * 0.14;
         // Cracks, sealed dark: along the edges and the lane joint on aged
@@ -599,29 +629,40 @@ const roadSurfaceGlsl = (ribbon: boolean) => `
         // The outer edge, dusty with grit from the shoulder.
         asphalt = mix(asphalt, vec3(0.21, 0.195, 0.165), (1.0 - smoothstep(0.0, 0.06, Ec)) * 0.4 * (0.4 + n2));
         // Lines: edge lines 20 cm wide, 40 cm in; centre dashes 3.5 m every 12 m; worn where the wheels run.
-        float lineAA = rPx * 0.75 + 0.002;
+        float lineAA = max(.0025, rPx * .42);
         float edgeLine = smoothstep(0.03 - lineAA, 0.03 + lineAA, rE) * (1.0 - smoothstep(0.047 - lineAA, 0.047 + lineAA, rE));
-        float centreLine = (1.0 - smoothstep(0.009 - lineAA, 0.009 + lineAA, abs(fromCentre))) * (1.0 - smoothstep(0.3 - rPx * 2.0 - 0.01, 0.3 + rPx * 2.0 + 0.01, rd.a));
+        float centreLine = (1.0 - smoothstep(0.007 - lineAA, 0.007 + lineAA, abs(fromCentre))) * (1.0 - smoothstep(0.3 - rPx * 2.0 - 0.01, 0.3 + rPx * 2.0 + 0.01, rd.a));
         float paint = max(edgeLine, centreLine) * marked * carriage * (0.72 + 0.28 * n3) * (1.0 - wheels * 0.3);
-        asphalt = mix(asphalt, vec3(0.6, 0.6, 0.56), paint);
+        asphalt = mix(asphalt, vec3(.65, .638, .574), paint * (.73 + .24 * n1));
 
         // Gravel: two compacted wheel tracks, loose grit between them and along the sides, damp potholes.
         float gL = clamp(dot(texture2D(gDiff4, rw * 1.6).rgb, vec3(0.333)) / 0.11, 0.55, 1.6);
-        vec3 grit = vec3(0.34, 0.3, 0.22) * mix(1.0, gL, 0.7);
-        float ruts = rGauss((a - 0.42) / 0.14);
+        vec3 grit = vec3(.29,.252,.197) * mix(1.0, gL, .8) * (.80 + age * .28 + fray * .22);
+        float ruts = rGauss((a - .405 + .038 * fray) / .145) * lanes;
         float hole = smoothstep(0.82, 0.85, cNoise(rw * 4.1 + 21.0)) * ruts * fine;
-        vec3 gravelC = grit * (1.0 - ruts * 0.17) * (1.0 + (1.0 - smoothstep(0.0, 0.18, a)) * 0.08 + smoothstep(0.78, 1.0, a) * 0.06);
+        vec3 gravelC = grit * (1.0 - ruts * .26) * (1.0 + (1.0 - smoothstep(0.0, 0.18, a)) * 0.08 + smoothstep(0.78, 1.0, a) * 0.06);
         gravelC = mix(gravelC, grit * vec3(0.66, 0.64, 0.62), hole);
 
         // Farm track: a worn, pale band with two dusty ruts, grass between them.
         float dL = clamp(dot(texture2D(gDiff3, rw * 1.7).rgb, vec3(0.333)) / 0.09, 0.55, 1.6);
-        vec3 dirt = vec3(0.36, 0.3, 0.2) * mix(1.0, dL, 0.6);
+        vec3 dirt = vec3(.288,.226,.139) * mix(1.0, dL, 0.6);
         float trackDirt = clamp(rGauss((a - 0.5) / 0.2) * 1.25 + (1.0 - smoothstep(0.8, 1.05, a)) * 0.45 + (n2 - 0.5) * 0.5
           - (1.0 - smoothstep(0.0, 0.25, a)) * 0.25, 0.0, 1.0);
-        vec3 trackC = mix(ground, dirt, trackDirt);
+        trackDirt = mix(.70, trackDirt, lanes);
+        vec3 trackC = mix(ground, dirt * (.91 + .2 * n1), trackDirt);
 
         // The shoulder: grey grit along asphalt, a worn margin along gravel, grass coming through.
         vec3 verge = mix(vec3(0.3, 0.285, 0.25) * mix(1.0, gL, 0.6), ground, smoothstep(0.35, 0.8, n1 * 0.6 + n3 * 0.4) * 0.65);
+        // Verge ditch, pale kerbstone, jointed concrete footway in town.
+        float gutter = rGauss((rE - .008) / (.015 + .36 * rPx));
+        float ditch = rGauss((rE + .166 + fray * .11) / .071);
+        float curbLip = rGauss((rE + .018) / (.012 + .38 * rPx));
+        float seam = abs(fract((rw.x + rw.y) * 5.) - .5);
+        float slabs = .87 + n2 * .18 - .14 * (1. - smoothstep(.015,.065,seam)) * fine;
+        vec3 path = vec3(.263,.253,.227) * (slabs + curbLip * .62);
+        verge = mix(verge, path, kerb);
+        asphalt *= 1. - gutter * (.13 + .32 * kerb);
+        diffuseColor.rgb *= 1. - ditch * .27 * (1. - kerb) * (1. - track) * (1. - region.a);
         diffuseColor.rgb = mix(diffuseColor.rgb, verge, shoulder * (1.0 - track));
         diffuseColor.rgb = mix(diffuseColor.rgb, asphalt * paved + gravelC * gravel + trackC * track, carriage);
 

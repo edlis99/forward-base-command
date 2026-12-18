@@ -108,7 +108,7 @@ export function Roadside({ terrain }: { terrain: TerrainCell[][] }) {
     }
     const wireGeometry = new THREE.BufferGeometry();
     wireGeometry.setAttribute('position', new THREE.Float32BufferAttribute(wire, 3));
-    const wireMaterial = new THREE.LineBasicMaterial({ color: '#16191b', transparent: true, opacity: .8, depthWrite: false });
+    const wireMaterial = new THREE.LineBasicMaterial({ color: '#252624', transparent: true, opacity: .44, depthWrite: false });
     const wires = new THREE.LineSegments(wireGeometry, wireMaterial);
     wires.frustumCulled = false; wires.raycast = () => null;
     return { poles, lamps, crosses, wires, material, windows: [poles, lamps, crosses].map(m => windowInstances(m)) };
@@ -122,7 +122,7 @@ export function Roadside({ terrain }: { terrain: TerrainCell[][] }) {
   // Wires are fine lines: they thin out and fade as the camera climbs, so a far view is not scored with them.
   useFrame(({ camera }) => {
     for (const update of meshes.windows) update(visibleGround);
-    (meshes.wires.material as THREE.LineBasicMaterial).opacity = .8 * (1 - THREE.MathUtils.smoothstep(camera.position.y, 20, 42));
+    (meshes.wires.material as THREE.LineBasicMaterial).opacity = .44 * (1 - THREE.MathUtils.smoothstep(camera.position.y, 7, 35));
     meshes.wires.visible = camera.position.y < 42;
   });
 

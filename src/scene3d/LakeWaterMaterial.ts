@@ -77,10 +77,14 @@ export function useLakeWaterMaterial(): THREE.MeshPhysicalMaterial {
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.49, 0.60, 0.64), fresnel * 0.66);
         // Shallows (vLakeShore: 1 at the waterline, 0 a fifth of a cell out): a little lighter and greener, a
         // faint pale line right at the edge. (Kept nearly opaque: clear shallows showed the ground mesh's blocks.)
-        float shallow = vLakeShore * vLakeShore * (3.0 - 2.0 * vLakeShore);
+        float shallow = smoothstep(0., 1., vLakeShore);
+        float crossing = smoothstep(1., 1.82, vLakeShore);
+        float ripple = smoothstep(.16, .43, abs(nA.y + nB.x) * .54);
+        diffuseColor.a *= 1. - crossing * (.26 - .13 * ripple);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.34,.39,.26), crossing * (.11 + .16 * ripple));
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.30, 0.42, 0.34), shallow * 0.14);
         diffuseColor.a *= 1.0 - shallow * 0.05;
-        float edge = smoothstep(0.92, 1.0, vLakeShore);
+        float edge = smoothstep(0.92, 1.0, vLakeShore) * (1. - crossing);
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.62, 0.68, 0.60), edge * 0.1);
         // A subtle fine sparkle, not bright white ocean foam.
         vec3 sun = normalize(mat3(viewMatrix) * vec3(0.68, 0.66, 0.34));

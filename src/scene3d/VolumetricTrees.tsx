@@ -2,8 +2,9 @@ import { prepareColourMap } from './materials';
 import React, { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useFrame, useLoader, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
+import { PendingScenery } from './StartupGate';
 import { canopyMaterial } from './canopyReveal';
-import { boughTexture, distCrown, middleTree, forestGeometry, type ForestSpecies, type ForestDetail } from './ForestMeshes';
+import { clusterMap, crownShadow, distCrown, middleTree, forestGeometry, type ForestSpecies, type ForestDetail } from './ForestMeshes';
 import { ImportedPines } from './ImportedPines';
 import { viewFocus } from './viewFocus';
 import { distribute, speciesOrder, treeMatrix, treeTint, type TreePlacement } from './treePlacement';
@@ -41,7 +42,16 @@ function useForestMaterials(): Materials {
       });
       const leaves = canopyMaterial();
       leaves.map = foliage;
-      leaves.alphaTest = .34;
+      leaves.alphaTest = .32;
+      // Light both faces as part of the crown, so every tilted spray doesn't
+      // swap from sunlit to black when orbiting the camera.
+      const reveal = leaves.onBeforeCompile;
+      leaves.onBeforeCompile = (shader, renderer) => {
+        reveal.call(leaves, shader, renderer);
+        shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_begin>',
+          '#include <normal_fragment_begin>\nnormal = normalize(vNormal);');
+      };
+      leaves.customProgramCacheKey = () => 'leaf-sprays-v1';
       leaves.side = THREE.DoubleSide;
       leaves.vertexColors = true;
       leaves.depthWrite = true;
@@ -94,11 +104,14 @@ function InstanceGeometry({ trees, geometry, material, wood, casts }: {
 }
 
 /**
- * A batch of crowns for the sun's shadow only: the far trees' shadows are cast by their closed crowns, thirty
- * triangles a tree, where each tree's own branches and hundred leaf cards (258 triangles, alpha-tested, over a
- * 4096-texel map) made the shadow pass the most expensive thing in the frame. A shadow is blurred over many texels
- * anyway, and a leaf card is a fraction of one. Not drawn in the camera's pass at all (shadowOnly.ts).
+ * Thirty triangles per tree for the shadow pass. Cutouts at the branch tips
+ * break up the silhouette. The camera never sees the shadow geometry.
  */
+const shadowLeaves = shadowOnlyMaterial.clone();
+shadowLeaves.map = clusterMap;
+shadowLeaves.alphaTest = .50;
+shadowLeaves.side = THREE.DoubleSide;
+
 function CrownShadows({ trees, geometry }: { trees: TreePlacement[]; geometry: THREE.BufferGeometry }) {
   const mesh = useRef<THREE.InstancedMesh>(null);
   useLayoutEffect(() => {
@@ -110,12 +123,14 @@ function CrownShadows({ trees, geometry }: { trees: TreePlacement[]; geometry: T
     return drawInShadowPassOnly(m, trees.length);
   }, [trees]);
   if (!trees.length) return null;
-  return <instancedMesh ref={mesh} args={[geometry, shadowOnlyMaterial, trees.length]}
+  return <instancedMesh ref={mesh} args={[crownShadow(geometry), shadowLeaves, trees.length]}
     castShadow receiveShadow={false} frustumCulled raycast={() => null} />;
 }
 
 const middleMaterial = canopyMaterial();
-middleMaterial.map = boughTexture();
+middleMaterial.map = clusterMap;
+middleMaterial.side = THREE.DoubleSide;
+middleMaterial.alphaTest = .38;
 middleMaterial.vertexColors = true;
 middleMaterial.emissive.set('#324937');
 middleMaterial.emissiveIntensity = .1;
@@ -207,6 +222,10 @@ function LoadedForest({ pine, broadleaf, highQuality }: {
     ? { ...batch, trees: batch.trees.filter(tree => !isImported(tree)) } : batch);
   if (!wanted) return null;
   return <group name="botanical-3d-forest-with-branch-meshes" visible={!dist}>
+    {/* Low-cost closed crowns let Standard keep contact with the ground
+        without shadowing every leaf, even when the close meshes are shown. */}
+    {!highQuality && pine.length > 0 && <CrownShadows geometry={distCrown('pine')} trees={pine} />}
+    {!highQuality && broadleaf.length > 0 && <CrownShadows geometry={distCrown('oak')} trees={broadleaf} />}
     {drawn.filter(batch => batch.trees.length > 0)
       .map(batch => !close ?
         <group key={batch.species}>
@@ -227,5 +246,5 @@ function LoadedForest({ pine, broadleaf, highQuality }: {
 export function VolumetricTrees(props: {
   pine: TreePlacement[]; broadleaf: TreePlacement[]; highQuality: boolean;
 }) {
-  return <Suspense fallback={null}><LoadedForest {...props} /></Suspense>;
+  return <Suspense fallback={<PendingScenery />}><LoadedForest {...props} /></Suspense>;
 }

@@ -1,5 +1,6 @@
 import { prepareColourMap } from './materials';
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { useDistMode } from './viewLod';
 import { useLoader } from '@react-three/fiber';
 import * as THREE from 'three';
 import { TerrainCell } from '../game/types';
@@ -7,6 +8,9 @@ import { MapSection } from './mapSections';
 import { SETTLEMENTS } from '../game/maps/settlements';
 import { groundHeightAt, hash2, fbm } from './terrainHeight';
 import { canopyMaterial } from './canopyReveal';
+import { drivewayFor, roadEdgeAt } from './roadMaterial';
+import { houseLot } from './parcelMask';
+import { roadCell } from './groundCover';
 import { METRE, brickPlan, chimneyOf, cottagePlan } from './villagePlans';
 
 
@@ -84,16 +88,25 @@ function neutralTexture(source: THREE.Texture): THREE.Texture {
   return texture;
 }
 /** How far a textured part's colour is washed towards white (the texture carries the colour). */
-const TINT_WASH: Partial<Record<Finish, number>> = { plaster: 0 };
+const TINT_WASH: Partial<Record<Finish, number>> = {
+  plaster: 0, weathered: .36, timber: .33, brick: .34, clay: .48, metal: .43, slate: .39,
+};
 
 /** All props are batched by geometry, with per-instance material colours. */
-function Batch({ shape, parts, shadows = true, canopy = false, texture, wash = .62 }: { shape: Shape; parts: Part[]; shadows?: boolean; canopy?: boolean; texture?: THREE.Texture; wash?: number }) {
+function Batch({ shape, parts, count = parts.length, shadows = true, canopy = false, texture, wash = .62 }: { shape: Shape; parts: Part[]; count?: number; shadows?: boolean; canopy?: boolean; texture?: THREE.Texture; wash?: number }) {
   const ref = useRef<THREE.InstancedMesh>(null);
   const canopyMat = useMemo(() => (canopy ? canopyMaterial() : undefined), [canopy]);
   useEffect(() => () => canopyMat?.dispose(), [canopyMat]);
-  const roof = useMemo(() => (ROOF_SHAPES.has(shape) ? roofGeometry(shape as 'gable') : undefined), [shape]);
+  const roof = useMemo(() => {
+    if (!ROOF_SHAPES.has(shape)) return;
+    const geo = roofGeometry(shape as 'gable');
+    const uv = geo.getAttribute('uv');
+    // Keep individual tiles and corrugations small next to a real window.
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 2.8, uv.getY(i) * 1.65);
+    return geo;
+  }, [shape]);
   useEffect(() => () => roof?.dispose(), [roof]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!ref.current) return;
     const dummy = new THREE.Object3D(), color = new THREE.Color(), white = new THREE.Color('#ffffff');
     parts.forEach((part, i) => {
@@ -105,10 +118,15 @@ function Batch({ shape, parts, shadows = true, canopy = false, texture, wash = .
     });
     ref.current.instanceMatrix.needsUpdate = true;
     if (ref.current.instanceColor) ref.current.instanceColor.needsUpdate = true;
+    // Bounds must always cover the full batch, including when first seen from afar.
+    ref.current.count = parts.length;
     ref.current.computeBoundingSphere();
   }, [parts, texture, wash]);
+  useLayoutEffect(() => {
+    if (ref.current) ref.current.count = count;
+  }, [count, parts, texture, wash]);
   if (!parts.length) return null;
-  return <instancedMesh ref={ref} args={[undefined, undefined, parts.length]} castShadow={shadows} receiveShadow raycast={() => null}>
+  return <instancedMesh ref={ref} args={[undefined, undefined, parts.length]} visible={count > 0} castShadow={shadows} receiveShadow raycast={() => null}>
     {shape === 'box' && <boxGeometry />}
     {shape === 'crown' && <icosahedronGeometry args={[0.5, 1]} />}
     {shape === 'cone' && <coneGeometry args={[0.5, 1, 9]} />}
@@ -133,19 +151,26 @@ function BuildingBatches({ parts }: { parts: Parts }) {
       clay: images[4], slate: images[5], metal: images[6] } as Record<Exclude<Finish, 'plain'>, THREE.Texture>;
   }, [images]);
   const groups = useMemo(() => {
-    const grouped: { key: string; shape: Shape; finish: Finish; items: Part[] }[] = [];
+    const grouped: { key: string; shape: Shape; finish: Finish; items: Part[]; overview: number }[] = [];
     for (const shape of Object.keys(parts) as Shape[]) {
-      const buckets = new Map<Finish, Part[]>();
+      const buckets = new Map<Finish, { bodies: Part[]; trim: Part[] }>();
       for (const part of parts[shape]) {
         const f = part.finish ?? 'plain';
-        if (!buckets.has(f)) buckets.set(f, []);
-        buckets.get(f)!.push(part);
+        const batch = buckets.get(f) ?? { bodies: [], trim: [] };
+        // At <9 px per cell window frames, handles and chimney caps are
+        // subpixel. Keep the walls, roofs, fences and other silhouettes first.
+        const [w, h, d] = part.s;
+        const body = Math.max(w, h, d) > .21 || ROOF_SHAPES.has(shape);
+        (body ? batch.bodies : batch.trim).push(part);
+        buckets.set(f, batch);
       }
-      for (const [finish, items] of buckets) grouped.push({ key: shape + '-' + finish, shape, finish, items });
+      for (const [finish, batch] of buckets) grouped.push({ key: shape + '-' + finish, shape, finish,
+        items: batch.bodies.concat(batch.trim), overview: batch.bodies.length });
     }
     return grouped;
   }, [parts]);
-  return <group>{groups.map(g => <Batch key={g.key} shape={g.shape} parts={g.items}
+  const distant = useDistMode();
+  return <group>{groups.map(g => <Batch key={g.key} shape={g.shape} parts={g.items} count={distant ? g.overview : g.items.length}
     texture={g.finish === 'plain' ? undefined : textures[g.finish]} wash={TINT_WASH[g.finish]} />)}</group>;
 }
 function Batches({ parts, canopy = false }: { parts: Parts; canopy?: boolean }) {
@@ -385,10 +410,61 @@ export function RuralBuildingsAndProps({ terrain, section }: { terrain: TerrainC
         }
       } else if (cell.type === 'urban') {
         const kind = cell.buildingKind ?? 'house';
-        const roofColor = r3 < .25 && town?.roof ? town.roof : pick(ROOF, r2);
+        const roofColor = r3 < .25 && town?.roof ? town.roof : pick(ROOF, hash2(91 + x, z + 36));
         const roofFinish: Finish = r2 < .24 ? 'clay' : r2 < .64 ? 'slate' : 'metal';
         const frame = pick(FRAMES, r4), shutter = pick(SHUTTERS, hash2(x + 7, z + 19));
 
+        // A street boundary on the actual frontage, with a clear entrance
+        // to the drive. Skip fragments near a corner or the next house.
+        const drive = drivewayFor(terrain, cell);
+        const lot = houseLot(cell, x, z, drive);
+        if (drive && (kind === 'house' || kind === 'brick') && lot.front > .36 && r4 < .82) {
+          const rail = r3 < .37 ? '#81745e' : r3 < .72 ? '#ada18a' : '#71837c';
+          const gate = lot.gateX / METRE, half = lot.halfWidth / METRE;
+          const front = lot.front / METRE;
+          const safe = (lx: number, lz: number) => {
+            const px = cx + METRE * (cos * lx - sin * lz), pz = cz + METRE * (sin * lx + cos * lz);
+            const c = terrain[Math.floor(pz)]?.[Math.floor(px)];
+            // The simulation marks the whole street cell, including the grassy verge.
+            return c && (c === cell || ((c.type === 'open' || roadCell(c)) && !c.prop && !c.yard)) && roadEdgeAt(px, pz) < -.15;
+          };
+          const foot = (lx: number, lz: number) => (groundHeightAt(terrain, cx + METRE * (cos * lx - sin * lz), cz + METRE * (sin * lx + cos * lz)) - y) / METRE;
+          for (const sign of [-1, 1]) {
+            const start = gate + sign * 1.64, end = half * sign;
+            const len = (end - start) * sign;
+            if (len < .72 || !safe(start, front) || !safe(end, front)) continue;
+            const h0 = foot(start, front), h1 = foot(end, front);
+            const tilt = Math.atan2((h1 - h0) * sign, len);
+            const wall = kind === 'brick' && r3 > .38;
+            for (const [px, py] of [[start, h0], [end, h1]]) {
+              put('box', [px, py + .54, front], [.26, 1.25, .26], wall ? '#948976' : rail);
+            }
+            put('box', [(start + end) / 2, (h0 + h1) / 2 + .47, front],
+              [len, wall ? .91 : .73, .115], rail, wall ? 'plaster' : 'timber', [0, 0, tilt]);
+            if (front > 6 && safe(end, 4)) {
+              const back = foot(end, 4);
+              put('box', [end, (h1 + back) / 2 + .46, (front + 4) / 2],
+                [.12, .76, front - 4], rail, wall ? 'plaster' : 'timber',
+                [Math.atan2(back - h1, front - 4), 0, 0]);
+            }
+          }
+        }
+        // One parked estate car in a few of the hard-surfaced forecourts.
+        // Reuse the box batches, with no separate assets or physics bodies.
+        if (drive && (kind === 'block' || kind === 'civic' || kind === 'workshop') && lot.front > .57 && r1 > .22) {
+          const px = r2 > .5 ? 4.12 : -4.12, pz = 6.05;
+          const sx = cx + METRE * (cos * px - sin * pz), sz = cz + METRE * (sin * px + cos * pz);
+          if (roadEdgeAt(sx, sz) < -.32 && terrain[Math.floor(sz)]?.[Math.floor(sx)]?.type !== 'water') {
+            const base = (groundHeightAt(terrain, sx, sz) - y) / METRE;
+            const paint = pick(['#aeb4b6', '#5a6e7c', '#743f3b', '#c4c0ac', '#44484a'], r3);
+            put('box', [px, base + .58, pz], [1.84, .64, 4.44], paint);
+            put('box', [px, base + 1.08, pz - .27], [1.66, .53, 2.86], '#354349');
+            put('box', [px, base + 1.38, pz - .32], [1.61, .09, 2.63], paint);
+            for (const s of [-1, 1]) for (const t of [-1, 1]) {
+              put('box', [px + .84 * s, base + .29, pz + 1.36 * t], [.27, .57, .55], '#292b2a');
+            }
+          }
+        }
         if (kind === 'block') {
           // Soviet-era three- or four-storey block of flats with a flat roof and balconies.
           const floors = 3 + (r1 > .5 ? 1 : 0), FH = 2.9, W = 14.4, D = 10.2, zc = -2.4, P = .8, H = floors * FH;

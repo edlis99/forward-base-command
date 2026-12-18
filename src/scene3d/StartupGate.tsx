@@ -1,10 +1,29 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { useFrame, useStore } from '@react-three/fiber';
 
 /** The longest the first frame waits for the shaders to link, if the browser never says they are done. */
 const LINK_WAIT_MS = 8000;
 /** Frames drawn before the scene calls itself ready: the first ones are the slowest. */
 const READY_AFTER_FRAMES = 3;
+
+/**
+ * A decoded image in the HTTP cache can still suspend a Three loader.
+ * Register actual waiting layers on their own canvas. An outgoing battle
+ * must never delay the next one, and panning cannot reopen the loading UI.
+ */
+export function PendingScenery() {
+  const store = useStore();
+  useLayoutEffect(() => {
+    const data = store.getState().gl.domElement.dataset;
+    data.pendingScenery = String(Number(data.pendingScenery ?? 0) + 1);
+    return () => {
+      const remaining = Number(data.pendingScenery) - 1;
+      if (remaining > 0) data.pendingScenery = String(remaining);
+      else delete data.pendingScenery;
+    };
+  }, [store]);
+  return null;
+}
 
 /**
  * Starts the scene in two steps. The canvas is made with its render loop off; once the scene has mounted, every
@@ -32,7 +51,12 @@ export default function StartupGate({ onLinked, onReady }: { onLinked: () => voi
     return () => { live = false; clearTimeout(wait); };
   }, [store]);
   useFrame(({ gl }) => {
-    if (frames.current >= READY_AFTER_FRAMES || !(Number(gl.domElement.dataset.terrainSections) > 0)) return;
+    if (frames.current >= READY_AFTER_FRAMES) return;
+    const { terrainSections, pendingScenery } = gl.domElement.dataset;
+    if (!(Number(terrainSections) > 0) || Number(pendingScenery) > 0) {
+      frames.current = 0;
+      return;
+    }
     if (++frames.current === READY_AFTER_FRAMES) ready.current?.();
   });
   return null;
