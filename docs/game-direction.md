@@ -25,6 +25,14 @@ Use original assets and UI. These games are design references, not assets to cop
 
 The accepted next step is 440 × 320 gameplay cells over the same Leipalingis region (twice each dimension, four times the playable area). Increase actual settlement content and preserve local unit/building scale. Sectional rendering is the foundation for evaluating a later 880 × 640 target; that larger version is not yet implemented or performance-certified.
 
+## Leipalingis street plan
+
+The designed town covers a larger area than Seirijai. The market, school and long residential buildings follow individual streets. Each apartment block occupies two or three cells and has one continuous facade. Its courtyard, access paths and parking remain traversable. Detached houses face the street and have private gardens where space allows. These layouts are designed for play and do not reproduce the cadastral map.
+
+The local model scale is 16 metres per cell. A standing soldier measures about 1.84 m, a tank about 8 m long and an apartment entrance 2.15 m tall. Inspect the southern street at (226, 171) to compare them.
+
+Ground observers can detect a tank or APC behind a single building within 45% of their usual spotting range. Detection builds more slowly there. A second building, a wall or a ridge still masks the contact. Firing requires a clear line of sight. Infantry behind buildings retain their previous concealment.
+
 ## Tactical troop control
 
 Selection uses a consistent screen-space anchor for friendly map badges, hover and drag selection. Shift-click toggles a unit; Shift-drag adds; Ctrl-drag removes. Double-click selects visible units of the same type. Ctrl+A selects all living, dismounted friendly units; Escape clears selection. The bottom roster retains the original selection while type filters and +/− controls choose a subset. Click a roster card to isolate a unit, Shift-click to toggle it, or double-click to focus the camera. Reinforcements remain available in the panel's menu.

@@ -74,7 +74,7 @@ const TW = MAP_COLS * COVER_RES, TH = MAP_ROWS * COVER_RES;
  * were bare, a lighter strip along the edge of the view.
  */
 export function grassOf(c: TerrainCell | undefined): { cover: number; tall: number } {
-  if (!c || c.bridge || c.yard === 'courtyard') return { cover: 0, tall: 0 };
+  if (!c || c.bridge || c.publicSpace || c.yard === 'courtyard') return { cover: 0, tall: 0 };
   if (c.type === 'sandbag' && (c.prop || c.blocksMovement)) return { cover: 1, tall: .12 };
   if (c.prop) return { cover: 0, tall: 0 };
   if (c.type === 'tall_grass') return { cover: 1, tall: 1 };

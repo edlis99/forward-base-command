@@ -17,7 +17,7 @@ function centre(name: string) {
 }
 const R: Record<SettlementSize, [number, number]> = { centre: [11, 9], town: [7.5, 5.5], village: [6, 4.5], hamlet: [4, 3.5] };
 const town = (id: SettlementId, name: string, size: SettlementSize, landmark: Settlement['landmark'], character: string, wall: string, roof: string): Settlement =>
-  ({ id, name, ...centre(name), rx: R[size][0], ry: R[size][1], size, landmark, character, wall, roof });
+  ({ id, name, ...centre(name), rx: id === 'leipalingis' ? 13 : R[size][0], ry: id === 'leipalingis' ? 10.5 : R[size][1], size, landmark, character, wall, roof });
 // Real places of the Leipalingis area (positions from the map data). Two large
 // towns anchor the middle: Leipalingis and Seirijai (added on route 180).
 const definitions: Settlement[] = [

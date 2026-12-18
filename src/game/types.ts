@@ -1,3 +1,4 @@
+import type { PublicSpace, StreetSite } from './maps/townPlan';
 export type UnitType = 'infantry' | 'tank' | 'apc' | 'helicopter';
 export type Team = 'player' | 'enemy';
 /** Who drives a side: a human (commands) or the built-in AI. */
@@ -149,6 +150,8 @@ export interface TerrainCell {
   prop?: 'logs' | 'hay' | 'stone_wall' | 'wreck' | 'barricade' | 'boulder' | 'scrub';
   propAngle?: number;
   /** Real building position inside the cell (cells, about ±0.3); the cell centre stays the firing slot. */
+  estate?: StreetSite;
+  publicSpace?: PublicSpace;
   buildingOffset?: [number, number];
   roadName?: string;
   /** Road deck over water: the cell is road for movement, the river runs underneath.

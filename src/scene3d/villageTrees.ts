@@ -3,7 +3,7 @@ import type { TreePlacement } from './VolumetricTrees';
 import { groundHeightAt, hash2 } from './terrainHeight';
 import { drivewayFor, roadEdgeAt } from './roadMaterial';
 import { settlementAt } from '../game/maps/settlements';
-import { METRE } from './villagePlans';
+import { METRE, crossHouse } from './villagePlans';
 
 const TAU = Math.PI * 2;
 
@@ -15,9 +15,10 @@ const TAU = Math.PI * 2;
  */
 export function villageTrees(terrain: TerrainCell[][], x: number, z: number, out: TreePlacement[]) {
   const cell = terrain[z][x];
+  if (cell.estate) return;
   const verge = cell.type === 'open' && !cell.prop && !cell.yard &&
     hash2(x + 910, z + 490) < .57 && (cell.roadName || settlementAt(x + .5, z + .5));
-  if (!verge && !cell.yard && cell.type !== 'urban') return;
+  if (!verge && !cell.publicSpace && !cell.yard && cell.type !== 'urban') return;
   const angle = cell.propAngle ?? 0, cos = Math.cos(angle), sin = Math.sin(angle);
   const off = cell.type === 'urban' ? cell.buildingOffset : undefined;
   const cx = x + .5 + (off?.[0] ?? 0), cz = z + .5 + (off?.[1] ?? 0);
@@ -26,7 +27,7 @@ export function villageTrees(terrain: TerrainCell[][], x: number, z: number, out
     const wx = cx + (cos * lx - sin * lz) * METRE, wz = cz + (sin * lx + cos * lz) * METRE;
     const at = terrain[Math.floor(wz)]?.[Math.floor(wx)];
     // Only on this cell or open ground beside it: never on a street, in water or in another yard.
-    if (!at || (at !== cell && (!(at.type === 'open' || at.type === 'tall_grass') || at.yard || at.prop || at.roadName))) return;
+    if (!at || (at !== cell && (!(at.type === 'open' || at.type === 'tall_grass') || at.yard || at.prop || at.roadName || at.publicSpace))) return;
     if (roadEdgeAt(wx, wz, 1) > -.22) return;
     const size = heightM * METRE;
     out.push({ x: wx, z: wz, y: groundHeightAt(terrain, wx, wz) + .004, size, width: size * widthRatio,
@@ -40,6 +41,14 @@ export function villageTrees(terrain: TerrainCell[][], x: number, z: number, out
   };
   const fruit = (lx: number, lz: number, salt: number) =>
     plant(lx + (r(salt + 4) - .5) * .9, lz + (r(salt + 5) - .5) * .9, 'apple', 4.2 + r(salt + 6) * 1.6, .9 + r(salt + 7) * .2, salt);
+  if (cell.publicSpace) {
+    if (cell.publicSpace === 'green' || cell.publicSpace === 'court') {
+      const sign = hash2(x, z) < .5 ? 1 : -1;
+      shade(4.5 * sign, 4.12, 72);
+      if (cell.publicSpace === 'green') shade(-4.42 * sign, -4.15, 87);
+    }
+    return;
+  }
   if (verge) {
     // Street trees belong to the inhabited stretch, with breaks for
     // crossings, driveways, junctions and the rural portions of a route.
@@ -74,7 +83,9 @@ export function villageTrees(terrain: TerrainCell[][], x: number, z: number, out
   } else if (cell.buildingKind === 'house' || cell.buildingKind === 'brick') {
     // An old tree beside the farmhouse, in the front garden or behind it.
     if (r(60) < (cell.buildingKind === 'house' ? .81 : .62)) {
-      if (r(63) < .72) shade(-6.3, r(61) < .71 ? 5.3 : -6.8, 62);
+      const wing = crossHouse(cell, x, z)?.wing;
+      if (wing) shade(-Math.sign(wing) * 6.17, 5.88, 62);
+      else if (r(63) < .72) shade(-6.3, r(61) < .71 ? 5.3 : -6.8, 62);
       else fruit(-5.4, 5.45, 80);
     }
   } else if (cell.buildingKind === 'church' || cell.buildingKind === 'civic') {

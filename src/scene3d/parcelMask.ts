@@ -1,3 +1,5 @@
+import { townPaving } from './townPaving';
+import { METRE, crossHouse, patioPlan } from './villagePlans';
 import type { TerrainCell } from '../game/types';
 import { SETTLEMENTS } from '../game/maps/settlements';
 import { hash2 } from './terrainHeight';
@@ -59,8 +61,10 @@ export function parcelMask(terrain: TerrainCell[][] | undefined, drives: Drivewa
       pixels[i + 1] = Math.max(pixels[i + 1], intensity * clamp((.97 - d) * 1.86));
     });
   }
-  for (let z = Math.max(0, oz - 3); z < Math.min(terrain.length, oz + h / res + 3); z++) {
-    for (let x = Math.max(0, ox - 3); x < Math.min(terrain[z].length, ox + w / res + 3); x++) {
+  const local = towns.get('leipalingis')!;
+  if (terrain[local.y]?.some(c => c.estate && c.settlementId === local.id)) townPaving(pixels, ox, oz, w, h, res);
+  for (let z = Math.max(0, oz - 4); z < Math.min(terrain.length, oz + h / res + 4); z++) {
+    for (let x = Math.max(0, ox - 4); x < Math.min(terrain[z].length, ox + w / res + 4); x++) {
       const c = terrain[z][x];
       if (c.type === 'forest' || c.type === 'hedgerow') {
         // Ground beneath canopies goes dark even with low-cost shadows.
@@ -71,11 +75,49 @@ export function parcelMask(terrain: TerrainCell[][] | undefined, drives: Drivewa
         });
         continue;
       }
+      if (c.publicSpace) {
+        const space = c.publicSpace;
+        // A connected surface across neighbouring lots. The path cross
+        // through a lawn reaches the next pavement even over a section seam.
+        stamp(x + .5, z + .5, .82, (i, dx, dz) => {
+          const u = Math.abs(dx), v = Math.abs(dz);
+          const edge = clamp((.69 - Math.max(u, v)) * 6);
+          const path = clamp((.135 - Math.min(u, v)) * 14);
+          const green = space === 'green' || space === 'court' || space === 'play';
+          const parking = space === 'parking';
+          const intensity = green ? path * 223 : parking ? 197 : space === 'market' ? 234 : 250;
+          const shade = green ? 187 : parking ? 138 : space === 'walk' ? 215 : 233;
+          pixels[i + 1] = Math.max(pixels[i + 1], 255 * edge);
+          pixels[i + 2] = Math.min(pixels[i + 2], 255 - (255 - shade) * edge);
+          pixels[i + 3] = Math.max(pixels[i + 3], intensity * edge);
+        });
+        continue;
+      }
+      if (c.estate) {
+        // Stamp one full frontage instead of a separate lawn under each room.
+        const site = c.estate;
+        if (site.x !== x || site.z !== z) continue;
+        const cos = Math.cos(site.angle), sin = Math.sin(site.angle);
+        stamp(site.cx, site.cz, 2.45, (i, dx, dz) => {
+          const u = Math.abs(dx * cos + dz * sin), v = -dx * sin + dz * cos;
+          const front = site.style === 'flats' ? .84 : 1.04;
+          const edge = Math.min(site.span / 2 + .09 - u, .61 + v, front - v);
+          const fill = clamp(.5 + edge * 8);
+          const contact = clamp(.5 + Math.min(site.span / 2 - .025 - u, .44 - Math.abs(v)) * 7.5);
+          pixels[i + 1] = Math.max(pixels[i + 1], 255 * fill);
+          pixels[i + 2] = Math.min(pixels[i + 2], 255 - 51 * fill - 96 * contact);
+          pixels[i + 3] = Math.max(pixels[i + 3], fill * (site.style === 'terrace' ? 181 : 239));
+        });
+        continue;
+      }
       if (!c.yard && c.type !== 'urban') continue;
       const lot = houseLot(c, x, z, drivesByHouse.get(c)), a = Math.cos(lot.angle), b = Math.sin(lot.angle);
       const yard = !!c.yard, hard = c.yard === 'courtyard' || ['church', 'civic', 'block', 'workshop'].includes(c.buildingKind ?? '');
       const shade = 173 + hash2(x + 37, z) * 49;
       const urban = towns.get(c.settlementId ?? '')?.size === 'centre';
+      const cross = crossHouse(c, x, z);
+      const patio = patioPlan(c, x, z);
+      const improved = c.settlementId === 'leipalingis';
       stamp(lot.x, lot.z, 1.82, (i, dx, dz) => {
         const u = Math.abs(dx * a + dz * b), v = -dx * b + dz * a;
         const edge = Math.min(lot.halfWidth - u, lot.back + v, (yard ? .47 : lot.front) - v);
@@ -84,13 +126,21 @@ export function parcelMask(terrain: TerrainCell[][] | undefined, drives: Drivewa
         const fill = clamp(.5 + edge * 10);
         const rim = clamp(1 - Math.abs(edge) * 9.5);
         // Darken the foot of the wall and the grass under a boundary fence.
-        const foundation = yard ? 0 : clamp(1.1 + Math.min(.25 - u, .34 - Math.abs(v + .13)) * 6);
+        const width = cross ? cross.W / 32 : improved ? .31 : .25;
+        const foundation = yard ? 0 : clamp(1.1 + Math.min(width - u, .34 - Math.abs(v + .13)) * 6);
         pixels[i + 2] = Math.min(pixels[i + 2], 255 - (255 - shade) * fill - 49 * rim - 76 * foundation);
         if (hard) pixels[i + 3] = Math.max(pixels[i + 3], fill * (yard ? 141 : 185));
+        if (patio) {
+          const cx = patio.x * METRE, cz = patio.z * METRE;
+          const pad = Math.max(Math.abs(dx * a + dz * b - cx) - 2.75 * METRE, Math.abs(v - cz) - 2.34 * METRE);
+          const path = Math.abs(dx * a + dz * b - cx * clamp((.47 - v) / (.47 - cz))) + Math.max(0, cz - v);
+          pixels[i + 3] = Math.max(pixels[i + 3], fill * Math.max(clamp(.5 - pad * 14) * 210, clamp(1.11 - path * 15) * 170));
+        }
         if (!yard && !hard && (c.buildingKind === 'house' || c.buildingKind === 'brick')) {
           // A narrow path turns from the front gate to the side porch.
           const side = dx * a + dz * b;
-          const path = Math.min(Math.abs(v - .255) + Math.max(0, -side, side - .36),
+          const path = cross ? Math.min(Math.abs(v - .367) + Math.max(0, -side * Math.sign(cross.wing), u - .17),
+            Math.abs(side - cross.wing / 16) + Math.max(0, .26 - v, v - .36)) : Math.min(Math.abs(v - .255) + Math.max(0, -side, side - .36),
             Math.abs(side - .36) + Math.max(0, -.10 - v, v - .255));
           pixels[i + 3] = Math.max(pixels[i + 3], fill * clamp(1.24 - path * 11) * 157);
         }

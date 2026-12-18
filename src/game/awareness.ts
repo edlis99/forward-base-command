@@ -1,6 +1,10 @@
 import { GameState, Unit, Team } from './types';
-import { getTerrainAt, hasLineOfSight, HIGH_GROUND } from './terrain';
+import { getTerrainAt, losInfo, HIGH_GROUND } from './terrain';
 import { distance } from './units';
+
+// Heavy vehicle contacts behind one facade are only possible at close range.
+// This multiplier affects awareness, never the clear line required for a shot.
+export const SCREENED_VEHICLE_RANGE = .45;
 
 /**
  * Spotting model:
@@ -25,10 +29,11 @@ export function updateAwareness(state: GameState, dt: number): string[] {
       const reach = sp.sightRange * (spotterElev - targetElev > HIGH_GROUND ? 1.2 : 1);
       if (d > reach) continue;
       const isHeli = sp.type === 'helicopter';
-      if (!hasLineOfSight(state.terrain, sp.pos.x, sp.pos.y, target.pos.x, target.pos.y, isHeli)) continue;
+      const closeVehicle = (target.type === 'tank' || target.type === 'apc') && d <= reach * SCREENED_VEHICLE_RANGE;
+      const trace = losInfo(state.terrain, sp.pos.x, sp.pos.y, target.pos.x, target.pos.y, isHeli, closeVehicle);
+      if (!trace.clear && !trace.singleBuilding) continue;
 
-      // base
-      let rate = 1.0;
+      let rate = trace.singleBuilding ? .64 : 1;
       // distance falloff
       rate *= 1 - Math.min(1, d / reach) * 0.6;
       // helicopters spot better
@@ -103,7 +108,7 @@ function compassDir(from: { x: number; y: number }, to: { x: number; y: number }
   return 'NE';
 }
 
-/** Returns true if this enemy unit should be visible/engageable to the given team. */
+/** Map visibility only. Attacking still requires clear LOS. */
 export function isVisibleTo(unit: Unit, team: Team): boolean {
   if (unit.team === team) return true;
   return unit.spottedByEnemy && unit.detectionLevel > 0.3;

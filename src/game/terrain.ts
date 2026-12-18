@@ -282,6 +282,7 @@ export function setTerrain(grid: TerrainCell[][], x: number, y: number, type: Te
   const c = grid[y][x];
   c.type = type;
   delete c.prop; delete c.propAngle; delete c.roadName;
+  delete c.estate; delete c.publicSpace; delete c.buildingOffset;
   delete c.yard; delete c.settlementId; delete c.buildingKind; delete c.bridge;
   c.exposure = 1;
   c.coverBonus = 0;
@@ -581,13 +582,15 @@ export const HIGH_GROUND = 0.4;
 export function losInfo(
   terrain: TerrainCell[][],
   fromX: number, fromY: number, toX: number, toY: number,
-  isHelicopter: boolean = false
-): { clear: boolean; concealmentSum: number } {
+  isHelicopter: boolean = false,
+  checkProximity = false
+): { clear: boolean; concealmentSum: number; singleBuilding?: boolean } {
   if (isHelicopter) return { clear: true, concealmentSum: 0 };
   const dx = toX - fromX, dy = toY - fromY;
   const dist = Math.sqrt(dx * dx + dy * dy);
   const steps = Math.ceil(dist / (CELL_SIZE * 0.5));
   let concealmentSum = 0;
+  let screen: TerrainCell | undefined;
   // Terrain masking: the sight line runs between eye heights above the ground
   // at both ends; a crest that rises above it hides the target.
   const elevAt = (x: number, y: number) => terrain[Math.floor(y / CELL_SIZE)]?.[Math.floor(x / CELL_SIZE)]?.elevation ?? 1;
@@ -602,10 +605,20 @@ export function losInfo(
     // Intermediate buildings still block fire in both directions.
     const endpoint = (gx === Math.floor(fromX / CELL_SIZE) && gy === Math.floor(fromY / CELL_SIZE)) ||
       (gx === Math.floor(toX / CELL_SIZE) && gy === Math.floor(toY / CELL_SIZE));
-    if (cell.blocksLOS && !endpoint) return { clear: false, concealmentSum: 0 };
+    if (cell.blocksLOS && !endpoint) {
+      // Proximity spotting can tolerate a single building. Continue tracing
+      // so a second building, a wall or a crest still masks the contact.
+      if (!checkProximity || cell.type !== 'urban') return { clear: false, concealmentSum: 0 };
+      if (screen && screen !== cell && !(screen.estate && cell.estate &&
+          screen.estate.x === cell.estate.x && screen.estate.z === cell.estate.z))
+        return { clear: false, concealmentSum: 0 };
+      screen = cell;
+    }
     if (!endpoint && cell.elevation > eyeFrom + (eyeTo - eyeFrom) * t + CREST_MARGIN) return { clear: false, concealmentSum: 0 };
     concealmentSum += cell.concealment;
   }
+  // A contact never grants a clear firing line.
+  if (screen) return { clear: false, concealmentSum: 0, singleBuilding: true };
   return { clear: true, concealmentSum };
 }
 

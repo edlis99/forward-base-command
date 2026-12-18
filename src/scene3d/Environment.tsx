@@ -11,19 +11,17 @@ import { canopyMaterial } from './canopyReveal';
 import { drivewayFor, roadEdgeAt } from './roadMaterial';
 import { houseLot } from './parcelMask';
 import { roadCell } from './groundCover';
-import { METRE, brickPlan, chimneyOf, cottagePlan } from './villagePlans';
+import { METRE, brickPlan, chimneyOf, cottagePlan, crossHouse, patioPlan } from './villagePlans';
+import { streetBuilding, townSilhouette, type V3, type Finish, type Shape } from './streetBuildings';
+import { courtyard, gardenSeating } from './courtyards';
 
-
-type V3 = [number, number, number];
-type Finish = 'plain' | 'timber' | 'weathered' | 'brick' | 'plaster' | 'clay' | 'slate' | 'metal';
-interface Part { p: V3; s: V3; r?: V3; color: string; finish?: Finish; }
+interface Part { p: V3; s: V3; r?: V3; color: string; finish?: Finish; silhouette?: boolean; }
 /**
  * Unit shapes, base at y = 0 for the roof shapes: `gable` is a closed
  * triangular prism (attic and gable walls), `slope` its two roof faces only
  * (so the gable walls show under the overhang), `hip` a hipped roof and
  * `spire` a four-sided pyramid. Their ridges run along z.
  */
-type Shape = 'box' | 'crown' | 'cone' | 'cylinder' | 'gable' | 'slope' | 'hip' | 'spire';
 type Parts = Record<Shape, Part[]>;
 const emptyParts = (): Parts => ({ box: [], crown: [], cone: [], cylinder: [], gable: [], slope: [], hip: [], spire: [] });
 const ROOF_SHAPES = new Set<Shape>(['gable', 'slope', 'hip', 'spire']);
@@ -153,20 +151,31 @@ function BuildingBatches({ parts }: { parts: Parts }) {
       clay: images[4], slate: images[5], metal: images[6] } as Record<Exclude<Finish, 'plain'>, THREE.Texture>;
   }, [images]);
   const groups = useMemo(() => {
-    const grouped: { key: string; shape: Shape; finish: Finish; items: Part[]; overview: number }[] = [];
+    const grouped: { key: string; shape: Shape; finish: Finish; items: Part[]; overview: number; near?: number }[] = [];
     for (const shape of Object.keys(parts) as Shape[]) {
       const buckets = new Map<Finish, { bodies: Part[]; trim: Part[]; large?: boolean }>();
+      const outline: Part[] = [];
       for (const part of parts[shape]) {
         const f = part.finish ?? 'plain';
         const batch = buckets.get(f) ?? { bodies: [] as Part[], trim: [] as Part[], large: false };
+        buckets.set(f, batch);
+        // A whole cottage is smaller than the far prop cutoff. Combine the
+        // town's walls and roofs by shape across finishes for the overview.
+        // Keep the textured copies only for the near view, never draw both.
+        if (part.silhouette !== undefined) {
+          if (part.silhouette) outline.push(part);
+          batch.trim.push(part);
+          continue;
+        }
         // At <9 px per cell window frames, handles and chimney caps are
         // subpixel. Keep the walls, roofs, fences and other silhouettes first.
         const [w, h, d] = part.s;
         const body = Math.max(w, h, d) > .21 || ROOF_SHAPES.has(shape);
         (body ? batch.bodies : batch.trim).push(part);
         if (body && Math.max(w, h, d) > FAR_MIN_SIZE) batch.large = true;
-        buckets.set(f, batch);
       }
+      if (outline.length) grouped.push({ key: shape + '-overview', shape, finish: 'plain',
+        items: outline, overview: outline.length, near: 0 });
       for (const [finish, batch] of buckets) grouped.push({ key: shape + '-' + finish, shape, finish,
         // From far out, a batch of only small pieces (posts, logs, sandbags,
         // corner boards) is a few pixels but still a whole draw call: drop it.
@@ -177,7 +186,7 @@ function BuildingBatches({ parts }: { parts: Parts }) {
   const distant = useDistMode();
   // Far out the sun's shadow map is too coarse for prop shadows, and each
   // casting batch costs a second draw call in the shadow pass.
-  return <group>{groups.map(g => <Batch key={g.key} shape={g.shape} parts={g.items} count={distant ? g.overview : g.items.length}
+  return <group>{groups.map(g => <Batch key={g.key} shape={g.shape} parts={g.items} count={distant ? g.overview : g.near}
     shadows={!distant}
     texture={g.finish === 'plain' ? undefined : textures[g.finish]} wash={TINT_WASH[g.finish]} />)}</group>;
 }
@@ -270,19 +279,33 @@ export function RuralBuildingsAndProps({ terrain, section }: { terrain: TerrainC
     const parts = emptyParts();
     for (let z = section.y; z < section.y + section.height; z++) for (let x = section.x; x < section.x + section.width; x++) {
       const cell = terrain[z][x];
-      if (cell.type !== 'urban' && !cell.prop && !cell.yard) continue;
+      if (cell.type !== 'urban' && !cell.prop && !cell.yard && !cell.publicSpace) continue;
+      // Only the first cell submits the shared assembly, even on a section edge.
+      if (cell.estate && (x !== cell.estate.x || z !== cell.estate.z)) continue;
       const angle = cell.propAngle ?? 0, cos = Math.cos(angle), sin = Math.sin(angle);
       const town = SETTLEMENTS.find(s => s.id === cell.settlementId);
+      const townBuilding = cell.type === 'urban' && cell.settlementId === 'leipalingis';
       const off = cell.type === 'urban' ? cell.buildingOffset : undefined;
-      const cx = x + .5 + (off?.[0] ?? 0), cz = z + .5 + (off?.[1] ?? 0), y = groundHeightAt(terrain, cx, cz);
+      const cx = cell.estate?.cx ?? x + .5 + (off?.[0] ?? 0), cz = cell.estate?.cz ?? z + .5 + (off?.[1] ?? 0);
+      const y = groundHeightAt(terrain, cx, cz);
       const r1 = hash2(x + 11, z), r2 = hash2(x, z + 13), r3 = hash2(x + 29, z + 7), r4 = hash2(x + 3, z + 31);
       const pick = <T,>(arr: T[], r: number) => arr[Math.floor(r * arr.length) % arr.length];
       /** One part at local position p (metres) with size s (metres); r = [rx, yaw, rz] in the local frame. */
       const put = (shape: Shape, p: V3, s: V3, color: string, finish: Finish = 'plain', r: V3 = [0, 0, 0]) => {
         const lx = p[0] * METRE, lz = p[2] * METRE;
         parts[shape].push({ p: [cx + cos * lx - sin * lz, y + p[1] * METRE, cz + sin * lx + cos * lz],
-          s: [s[0] * METRE, s[1] * METRE, s[2] * METRE], r: [r[0], -angle + r[1], r[2]], color, finish });
+          s: [s[0] * METRE, s[1] * METRE, s[2] * METRE], r: [r[0], -angle + r[1], r[2]], color, finish,
+          silhouette: townBuilding ? townSilhouette(shape, s) : undefined });
       };
+      if (cell.estate) { streetBuilding(cell.estate, put); continue; }
+      const patio = patioPlan(cell, x, z);
+      if (cell.publicSpace || patio) {
+        const ground = (u: number, v: number) =>
+          (groundHeightAt(terrain, cx + METRE * (cos * u - sin * v), cz + METRE * (sin * u + cos * v)) - y) / METRE;
+        if (cell.publicSpace) courtyard(cell.publicSpace, x, z, put, ground);
+        else if (patio) gardenSeating(patio, put, ground);
+        continue;
+      }
       const ALONG_X: V3 = [0, 0, Math.PI / 2], ALONG_Z: V3 = [0, Math.PI / 2, Math.PI / 2];
 
       /** Window in a wall: `axis` 'z' for the front/back walls (plane is their z), 'x' for the sides. */
@@ -418,6 +441,8 @@ export function RuralBuildingsAndProps({ terrain, section }: { terrain: TerrainC
         }
       } else if (cell.type === 'urban') {
         const kind = cell.buildingKind ?? 'house';
+        const local = cell.settlementId === 'leipalingis';
+        const cross = crossHouse(cell, x, z);
         const roofColor = r3 < .25 && town?.roof ? town.roof : pick(ROOF, hash2(91 + x, z + 36));
         const roofFinish: Finish = r2 < .24 ? 'clay' : r2 < .64 ? 'slate' : 'metal';
         const frame = pick(FRAMES, r4), shutter = pick(SHUTTERS, hash2(x + 7, z + 19));
@@ -473,7 +498,36 @@ export function RuralBuildingsAndProps({ terrain, section }: { terrain: TerrainC
             }
           }
         }
-        if (kind === 'block') {
+        if (cross) {
+          const { W, D, zc, P, E, pitch, wing } = cross, brick = kind === 'brick';
+          const wall = brick ? pick(PLASTER, r2) : pick(WOOD, r1);
+          const finish: Finish = brick ? 'plaster' : 'timber';
+          const front = zc + D / 2, entry = front + 2.32, top = P + E;
+          plinth(W, D, zc, P);
+          put('box', [0, P + E / 2, zc], [W, E, D], wall, finish);
+          pitched(W, D, zc, top, pitch, wall, finish, roofColor, roofFinish, true);
+          // Glazed projecting porch and a cross-gable extending into the roof.
+          put('box', [wing, P / 2 - .23, front + 1.06], [4.57, P + .46, 2.7], STONE, 'plaster');
+          put('box', [wing, P + E / 2, front + 1.12], [4.32, E, 2.4], wall, finish);
+          pitched(4.32, 4.7, entry - 2.35, top, .73, wall, finish, roofColor, roofFinish, false, false, wing);
+          doorOn('z', 1, entry, wing, P, 1.09, 2.15, '#604538', frame);
+          for (const sign of [-1, 1]) {
+            windowOn('z', 1, entry, wing + sign * 1.44, P + .71, .82, 1.34, frame, undefined, true);
+            for (const side of [-1, 1]) for (const f of (brick ? [0, 1] : [0])) {
+              const sill = P + f * 2.98 + .8;
+              windowOn('x', sign, sign * W / 2, zc + side * D * .25, sill, 1.29, 1.38, frame, undefined, true);
+              windowOn('z', -1, zc - D / 2, sign * 2.52 + side * 1.3, sill, 1.38, 1.41, frame, undefined, true);
+            }
+            windowOn('z', 1, front, -wing + sign * 1.39, P + .77, 1.37, 1.43, frame, brick ? undefined : shutter);
+            if (brick) {
+              windowOn('z', 1, entry, wing + sign * .92, P + 3.86, 1.13, 1.39, frame);
+              windowOn('z', 1, front, -wing + sign * 1.39, P + 3.86, 1.37, 1.39, frame);
+            }
+          }
+          windowOn('z', 1, entry, wing, top + .38, .79, .76, frame, undefined, true);
+          const flue = chimneyOf(cell, x, z)!;
+          chimney(flue.lx, flue.lz, top, flue.top);
+        } else if (kind === 'block') {
           // Soviet-era three- or four-storey block of flats with a flat roof and balconies.
           const floors = 3 + (r1 > .5 ? 1 : 0), FH = 2.9, W = 14.4, D = 10.2, zc = -2.4, P = .8, H = floors * FH;
           plinth(W, D, zc, P, '#77746c');
@@ -519,7 +573,7 @@ export function RuralBuildingsAndProps({ terrain, section }: { terrain: TerrainC
         } else if (kind === 'brick') {
           // Masonry house, one and a half storeys, gable to the street; some
           // post-war ones under a hipped roof.
-          const { W, D, zc, P, E, pitch, hip, hipRise } = brickPlan(x, z), front = zc + D / 2;
+          const { W, D, zc, P, E, pitch, hip, hipRise } = brickPlan(x, z, local), front = zc + D / 2;
           const plaster = r2 > .55;
           const wall = plaster ? pick(PLASTER, r1) : pick(BRICK, r1), finish: Finish = plaster ? 'plaster' : 'brick';
           plinth(W, D, zc, P, '#7f7b72');
@@ -533,6 +587,17 @@ export function RuralBuildingsAndProps({ terrain, section }: { terrain: TerrainC
           for (const s of [-1, 1]) for (const along of [front - 2.2, zc - D / 2 + 2.2]) {
             if (s === 1 && along < zc) continue;
             windowOn('x', s, s * W / 2, along, P + .85, 1.25, 1.35, frame);
+          }
+          if (E > 5) {
+            for (const sign of [-1, 1]) {
+              for (const side of [-1, 1]) {
+                windowOn('z', side, zc + D / 2 * side, sign * W * .24, P + 3.87, 1.64, 1.41, frame);
+                windowOn('x', side, side * W / 2, zc + sign * D * .24, P + 3.87, 1.3, 1.35, frame, undefined, true);
+              }
+            }
+            put('box', [0, P + 3.05, front + .7], [5.66, .22, 1.48], '#9b988d');
+            put('box', [0, P + 3.64, front + 1.36], [5.66, .99, .12], '#8f948b', 'metal');
+            for (const s of [-1, 1]) put('box', [s * 2.74, P + 3.64, front + .7], [.12,.99,1.36], '#8f948b');
           }
           const zd = zc - D / 2 + 2.4;
           doorOn('x', 1, W / 2, zd, P, 1.0, 2.1, '#5c4a3a', frame);
@@ -574,7 +639,7 @@ export function RuralBuildingsAndProps({ terrain, section }: { terrain: TerrainC
           // facing the yard and a chimney through the ridge. Churches use the
           // same nave with a plastered finish and add a tower.
           const church = kind === 'church';
-          const plan = church ? { W: 9.2, D: 13.6, zc: -2.6, P: .7, E: 6.2, pitch: .84 } : cottagePlan(x, z);
+          const plan = church ? { W: 9.2, D: 13.6, zc: -2.6, P: .7, E: 6.2, pitch: .84 } : cottagePlan(x, z, local);
           const { W, D, zc, P, E } = plan, front = zc + D / 2;
           const wall = church ? '#ddd6c6' : r3 < .3 && town?.wall ? town.wall : pick(WOOD, r1);
           const wallFinish: Finish = church ? 'plaster' : r1 < .65 ? 'timber' : 'weathered';

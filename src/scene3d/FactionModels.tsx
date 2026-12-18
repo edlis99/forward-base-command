@@ -1,3 +1,4 @@
+import { MODEL_SIZE } from './worldScale';
 import React, { Suspense, useEffect, useMemo, useRef } from 'react';
 import { Canvas, createPortal, useFrame } from '@react-three/fiber';
 import { useGLTF } from '@react-three/drei';
@@ -112,7 +113,7 @@ function templateFor(scene: THREE.Group, faction: FactionId, type: 'infantry' | 
   oriented.add(source); oriented.updateMatrixWorld(true);
   const bounds = new THREE.Box3().setFromObject(oriented, true);
   const size = bounds.getSize(new THREE.Vector3());
-  const scale = type === 'infantry' ? 0.27 / size.y : 0.83 / Math.max(size.x, size.z);
+  const scale = type === 'infantry' ? MODEL_SIZE.infantry / size.y : MODEL_SIZE.tank / Math.max(size.x, size.z);
   oriented.scale.setScalar(scale);
   oriented.position.set(-(bounds.min.x + bounds.max.x) * scale / 2, -bounds.min.y * scale, -(bounds.min.z + bounds.max.z) * scale / 2);
   const result = new THREE.Group(); result.add(oriented);

@@ -17,6 +17,7 @@ import { TrackMarks } from './TrackMarks';
 import { RoadFurniture } from './RoadFurniture';
 import { Roadside } from './Roadside';
 import { MapSection, retainSections } from './mapSections';
+import { UNIT_SCALE } from './worldScale';
 import { TerrainStream } from './terrainStream';
 import { meshHeight } from './groundCover';
 import { forcePanelHeight } from '../components/forceLayout';
@@ -797,7 +798,7 @@ function GhostContactsLayer({ gameStateRef }: { gameStateRef: React.MutableRefOb
 function HealthBar({ u }: { u: Unit }) {
   const pct = Math.max(0, u.health / u.maxHealth);
   if (pct >= 1) return null;
-  // Just above the model: a soldier is about 0.15 cell tall, a tank 0.16, a flying helicopter about 1.2.
+  // Just above the model: a soldier is about 0.115 cell tall, a tank 0.16, a flying helicopter about 1.2.
   const h = u.type === 'helicopter' ? 1.6 : u.type === 'infantry' ? 0.34 : 0.42;
   const w = u.type === 'infantry' ? 0.36 : 0.6;
   return (
@@ -1311,15 +1312,6 @@ function SelectionOverlayUpdater({ inputRef, overlayRef }: { inputRef: React.Mut
 }
 
 // ---------- Camera rig ----------
-// ---------- World scale ----------
-/**
- * Units, houses and trees share one scale (a cell is about 16 m, METRE in
- * Environment.tsx): a tank is 0.5 cell long and 0.16 tall, a soldier 0.15
- * tall (a little over life size, so infantry stay readable), a cottage ridge
- * 0.45, a village birch about 0.9, a pine about 2 (TREE_SCALE in
- * RealisticVegetation.tsx). Gameplay distances are unchanged.
- */
-const UNIT_SCALE: Record<string, number> = { infantry: 0.56, tank: 0.6, apc: 0.6, helicopter: 0.7 };
 /**
  * Contact shadow under each unit: the soft darkening where little skylight
  * reaches the ground beneath a hull or round a soldier's boots. It grounds a
@@ -1328,7 +1320,7 @@ const UNIT_SCALE: Record<string, number> = { infantry: 0.56, tank: 0.6, apc: 0.6
  */
 const CONTACT: Record<UnitType, { length: number; width: number; opacity: number }> = {
   tank: { length: .56, width: .36, opacity: .4 }, apc: { length: .5, width: .32, opacity: .36 },
-  infantry: { length: .095, width: .085, opacity: .3 }, helicopter: { length: .6, width: .36, opacity: .2 },
+  infantry: { length: .075, width: .068, opacity: .3 }, helicopter: { length: .6, width: .36, opacity: .2 },
 };
 const contactShadowMaterials = (() => {
   const size = 64, canvas = document.createElement('canvas');

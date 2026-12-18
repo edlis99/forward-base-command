@@ -112,7 +112,7 @@ class Spots {
 /** A spot where something may stand: off every carriageway and bridge, on dry open ground, not in a building. */
 export function roadsideClear(terrain: TerrainCell[][], x: number, y: number) {
   const cell = terrain[Math.floor(y)]?.[Math.floor(x)];
-  if (!cell || (cell.type !== 'open' && cell.type !== 'tall_grass' && cell.type !== 'gravel') || cell.prop || cell.buildingKind || cell.yard === 'courtyard') return false;
+  if (!cell || (cell.type !== 'open' && cell.type !== 'tall_grass' && cell.type !== 'gravel') || cell.publicSpace || cell.prop || cell.buildingKind || cell.yard === 'courtyard') return false;
   if (roadEdgeAt(x, y, 1.2) > -.2) return false;
   for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (terrain[Math.floor(y) + dy]?.[Math.floor(x) + dx]?.bridge) return false;
   return shoreWetness(terrain, x, y, .7) < .12;
