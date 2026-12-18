@@ -137,6 +137,8 @@ function Batch({ shape, parts, count = parts.length, shadows = true, canopy = fa
           side={shape === 'slope' ? THREE.DoubleSide : THREE.FrontSide} />}
   </instancedMesh>;
 }
+/** Largest size (m) a piece needs for its batch to stay drawn from far out. */
+const FAR_MIN_SIZE = 1.5;
 /** Textures are cached by useLoader: all visible settlements reuse the same 1K maps. */
 function BuildingBatches({ parts }: { parts: Parts }) {
   const images = useLoader(THREE.TextureLoader, [
@@ -153,24 +155,30 @@ function BuildingBatches({ parts }: { parts: Parts }) {
   const groups = useMemo(() => {
     const grouped: { key: string; shape: Shape; finish: Finish; items: Part[]; overview: number }[] = [];
     for (const shape of Object.keys(parts) as Shape[]) {
-      const buckets = new Map<Finish, { bodies: Part[]; trim: Part[] }>();
+      const buckets = new Map<Finish, { bodies: Part[]; trim: Part[]; large?: boolean }>();
       for (const part of parts[shape]) {
         const f = part.finish ?? 'plain';
-        const batch = buckets.get(f) ?? { bodies: [], trim: [] };
+        const batch = buckets.get(f) ?? { bodies: [] as Part[], trim: [] as Part[], large: false };
         // At <9 px per cell window frames, handles and chimney caps are
         // subpixel. Keep the walls, roofs, fences and other silhouettes first.
         const [w, h, d] = part.s;
         const body = Math.max(w, h, d) > .21 || ROOF_SHAPES.has(shape);
         (body ? batch.bodies : batch.trim).push(part);
+        if (body && Math.max(w, h, d) > FAR_MIN_SIZE) batch.large = true;
         buckets.set(f, batch);
       }
       for (const [finish, batch] of buckets) grouped.push({ key: shape + '-' + finish, shape, finish,
-        items: batch.bodies.concat(batch.trim), overview: batch.bodies.length });
+        // From far out, a batch of only small pieces (posts, logs, sandbags,
+        // corner boards) is a few pixels but still a whole draw call: drop it.
+        items: batch.bodies.concat(batch.trim), overview: batch.large ? batch.bodies.length : 0 });
     }
     return grouped;
   }, [parts]);
   const distant = useDistMode();
+  // Far out the sun's shadow map is too coarse for prop shadows, and each
+  // casting batch costs a second draw call in the shadow pass.
   return <group>{groups.map(g => <Batch key={g.key} shape={g.shape} parts={g.items} count={distant ? g.overview : g.items.length}
+    shadows={!distant}
     texture={g.finish === 'plain' ? undefined : textures[g.finish]} wash={TINT_WASH[g.finish]} />)}</group>;
 }
 function Batches({ parts, canopy = false }: { parts: Parts; canopy?: boolean }) {
