@@ -16,7 +16,8 @@ import { OuterGround } from './OuterGround';
 import { TrackMarks } from './TrackMarks';
 import { RoadFurniture } from './RoadFurniture';
 import { Roadside } from './Roadside';
-import { MAP_SECTIONS, MapSection, retainSections } from './mapSections';
+import { MapSection, retainSections } from './mapSections';
+import { TerrainStream } from './terrainStream';
 import { meshHeight } from './groundCover';
 import { forcePanelHeight } from '../components/forceLayout';
 import { CampaignMap } from '../components/CampaignMap';
@@ -119,28 +120,23 @@ const FLAT_TYPES = new Set([
 
 // Only nearby sections allocate geometry, vegetation and road textures. Unit
 // simulation remains global: leaving the camera does not freeze a battle.
-const TerrainMesh = React.memo(function TerrainMesh({ terrain, regional, highQuality, grass }: { terrain: TerrainCell[][]; regional: boolean; highQuality: boolean; grass: boolean }) {
-  const { camera, gl } = useThree();
-  const frustum = useMemo(() => new THREE.Frustum(), []);
-  const matrix = useMemo(() => new THREE.Matrix4(), []);
-  const boxes = useMemo(() => MAP_SECTIONS.map(s => new THREE.Box3(
-    new THREE.Vector3(s.x - 8, -5, s.y - 8), new THREE.Vector3(s.x + s.width + 8, 7, s.y + s.height + 8))), []);
+const TerrainMesh = React.memo(function TerrainMesh({ stream, terrain, regional, highQuality, grass }: { stream: TerrainStream; terrain: TerrainCell[][]; regional: boolean; highQuality: boolean; grass: boolean }) {
+  const { gl } = useThree();
   const [tiles, setTiles] = useState(() => ({ active: new Set<MapSection>(), mounted: [] as MapSection[] }));
   // A queued React update can take several frames to commit. Tell the
   // loading screen only about tiles that actually have mounted.
   React.useLayoutEffect(() => {
+    stream.ready = tiles.active;
     gl.domElement.dataset.terrainSections = String(tiles.active.size);
-  }, [tiles, gl]);
+  }, [tiles, gl, stream]);
   const previous = useRef('');
   const previousView = useMemo(() => new THREE.Matrix4(), []);
   // The High setting's grass layers, drawn by each section on its own ground triangles.
   const shells = useGrassShells(terrain, regional, highQuality && grass);
   useFrame(() => {
-    matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-    if (previousView.equals(matrix)) return;
-    previousView.copy(matrix);
-    frustum.setFromProjectionMatrix(matrix);
-    const next = MAP_SECTIONS.filter((_, i) => frustum.intersectsBox(boxes[i]));
+    if (previousView.equals(stream.requested)) return;
+    previousView.copy(stream.requested);
+    const next = stream.sections();
     const key = next.map(s => s.id).join('|');
     if (key !== previous.current) {
       previous.current = key;
@@ -1396,7 +1392,7 @@ const MIN_ZOOM = 1.6, MAX_ZOOM = 400;
 /** Screen corners for the minimap's view outline: [x in NDC, top edge?], clockwise from the top left. */
 const VIEW_CORNERS: [number, boolean][] = [[-1, true], [1, true], [1, false], [-1, false]];
 
-function CameraRig({ inputRef, gameStateRef, inset }: { inset: number; inputRef: React.MutableRefObject<InputState>; gameStateRef: React.MutableRefObject<GameState> }) {
+function CameraRig({ stream, inputRef, gameStateRef, inset }: { stream: TerrainStream; inset: number; inputRef: React.MutableRefObject<InputState>; gameStateRef: React.MutableRefObject<GameState> }) {
   const { camera, scene, size, gl } = useThree();
   const players = gameStateRef.current.units.filter(u => u.team === 'player' && u.alive);
   const targetRef = useRef({ x: players.reduce((n, u) => n + u.pos.x / S, 0) / (players.length || 1), z: players.reduce((n, u) => n + u.pos.y / S, 0) / (players.length || 1) });
@@ -1485,21 +1481,22 @@ function CameraRig({ inputRef, gameStateRef, inset }: { inset: number; inputRef:
     // Keep the view over the playable area; the scenery border fills the rest.
     targetRef.current.x = Math.max(PLAYABLE_CELLS[0], Math.min(PLAYABLE_CELLS[2], targetRef.current.x));
     targetRef.current.z = Math.max(PLAYABLE_CELLS[1], Math.min(PLAYABLE_CELLS[3], targetRef.current.z));
-    const d = distRef.current;
-    // Distance haze scales with zoom: close up the far countryside fades out,
-    // zoomed out the whole board stays clear.
-    // Distance haze scales with zoom (original distances, for the original camera angle).
-    if (scene.fog instanceof THREE.Fog) { scene.fog.near = d * 2.2 + 30; scene.fog.far = d * 5 + 140; }
-    const back = d * CAMERA_BACK;
-    const ty = surfaceY(targetRef.current.x, targetRef.current.z);
-    const camX = targetRef.current.x + Math.sin(yawRef.current) * back, camZ = targetRef.current.z + Math.cos(yawRef.current) * back;
-    // Never inside a hill: stay above the ground under the camera (less margin fully zoomed in).
-    camera.position.set(camX, Math.max(ty + d * CAMERA_HEIGHT, surfaceY(camX, camZ) + Math.min(1.5, .4 + d * .25)), camZ);
-    camera.lookAt(targetRef.current.x, ty, targetRef.current.z);
+    const { x, z } = targetRef.current;
+    const ty = surfaceY(x, z);
     camera.userData.focusY = ty;
-    // The view's outline on the ground, for the minimap: rays through the
-    // corners of the part of the screen the HUD leaves open.
-    camera.updateMatrixWorld();
+    const place = (distance: number) => {
+      const back = distance * CAMERA_BACK;
+      const camX = x - fx * back, camZ = z - fz * back;
+      // Stay above hills even at the closest zoom.
+      const floor = surfaceY(camX, camZ) + Math.min(1.5, .4 + distance * .25);
+      camera.position.set(camX, Math.max(ty + distance * CAMERA_HEIGHT, floor), camZ);
+      camera.lookAt(x, ty, z);
+      camera.updateMatrixWorld();
+    };
+    const d = stream.position(camera, before, distRef.current, place);
+    distRef.current = d;
+    if (scene.fog instanceof THREE.Fog) { scene.fog.near = d * 2.2 + 30; scene.fog.far = d * 5 + 140; }
+    // Minimap, culling and picking all use the displayed view.
     visibleGround.fit(camera);
     const top = 1 - 2 * Math.min(44, size.height / 2) / size.height, bottom = 1 - 2 * Math.max(44, size.height - inset) / size.height;
     cameraView.corners = VIEW_CORNERS.map(([nx, edge]) => {
@@ -1612,6 +1609,7 @@ function TerrainReadout({ gameStateRef, inputRef }: Pick<SceneProps, 'gameStateR
 // ---------- Scene root ----------
 const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, inputRef, onChange, onReady, running }) => {
   const terrain = gameStateRef.current.terrain;
+  const stream = useMemo(() => new TerrainStream(), []);
   // Release the previous board and its per-terrain caches on exit. Each
   // match starts at the initial camera distance even after a close-up.
   React.useLayoutEffect(() => {
@@ -1664,11 +1662,11 @@ const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, input
         <BattleDriver gameStateRef={gameStateRef} inputRef={inputRef} running={running} />
         <UnitBadgePositions inset={inset} gameStateRef={gameStateRef} elements={unitBadges} />
         <SettlementLabelPositions elements={settlementLabels} />
-        <CameraRig inset={inset} inputRef={inputRef} gameStateRef={gameStateRef} />
+        <CameraRig stream={stream} inset={inset} inputRef={inputRef} gameStateRef={gameStateRef} />
         <ViewLodDriver />
         <OuterGround terrain={terrain} regional={gameStateRef.current.mission.mapLayout === 'leipalingis_region'} />
         <DistantHills />
-        <TerrainMesh terrain={terrain} regional={gameStateRef.current.mission.mapLayout === 'leipalingis_region'} highQuality={detailedWorld} grass={level.grass} />
+        <TerrainMesh stream={stream} terrain={terrain} regional={gameStateRef.current.mission.mapLayout === 'leipalingis_region'} highQuality={detailedWorld} grass={level.grass} />
         <DistForest terrain={terrain} highQuality={detailedWorld} />
         <GrassField terrain={terrain} highQuality={detailedWorld} regional={gameStateRef.current.mission.mapLayout === 'leipalingis_region'} />
         <TrackMarks gameStateRef={gameStateRef} terrain={terrain} />
