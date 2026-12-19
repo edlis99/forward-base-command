@@ -1,6 +1,6 @@
-import { beginRouteBatch } from './pathfinding';
+import { beginRouteBatch, closestReachable, findPath, type RouteBatch } from './pathfinding';
 import { GameState, Position, Unit, PlayerSquad, FormationType } from './types';
-import { findNearestPassableWorld, isFootprintPassable, isWorldFootprintPassable } from './terrain';
+import { deckUnder, findNearestPassableWorld, getTerrainAt, isFootprintPassable, isWorldFootprintPassable } from './terrain';
 import { marchSpeed, routeRemaining } from './movement';
 import { settlementAt } from './maps/settlements';
 import { clearUnitOrders, setDestination } from './units';
@@ -66,21 +66,26 @@ function roadShare(state: GameState, from: Position, path: Position[]): number {
  * lead, infantry follow, each unit keeps its interval behind the one ahead,
  * and everyone fans out into formation near the destination.
  */
-function setupRoadMarch(state: GameState, squads: PlayerSquad[], dest: Position) {
+function setupRoadMarch(state: GameState, squads: PlayerSquad[], dest: Position, centreLine?: (u: Unit) => Position[] | null, onColumn?: (u: Unit) => void) {
   const members = squads.flatMap(sq => sq.memberIds).map(id => state.units.find(u => u.id === id)!).filter(u => u && u.targetPos && u.type !== 'helicopter');
   if (members.length < 2) return;
   const c = centroid(members);
   if (Math.hypot(dest.x - c.x, dest.y - c.y) < ROAD_MARCH_MIN_CELLS * CELL) return;
   const veh = (u: Unit) => u.type === 'tank' || u.type === 'apc';
   const probe = members.find(veh) ?? members[0];
-  if (roadShare(state, probe.pos, [probe.targetPos!, ...probe.path]) < ROAD_MARCH_ROAD_SHARE) return;
+  // Judge the road by the group's shared route, not one vehicle's lane beside it.
+  const line = centreLine?.(probe);
+  if (roadShare(state, line ? line[0] : probe.pos, line ? line.slice(1) : [probe.targetPos!, ...probe.path]) < ROAD_MARCH_ROAD_SHARE) return;
+  // A column drives the road itself, every vehicle in the same track.
+  if (onColumn) members.forEach(onColumn);
   const toGo = (u: Unit) => Math.hypot(dest.x - u.pos.x, dest.y - u.pos.y);
   const column = [...members.filter(veh).sort((a, b) => toGo(a) - toGo(b)), ...members.filter(u => !veh(u)).sort((a, b) => toGo(a) - toGo(b))];
   column.forEach((u, i) => {
     u.convoyAhead = i ? column[i - 1].id : undefined;
     u.convoyGap = i ? convoyGap(u, column[i - 1]) : undefined;
   });
-  squads.forEach(sq => { sq.convoy = true; });
+  const columnLength = column.reduce((sum, u) => sum + (u.convoyGap ?? 0), 0);
+  squads.forEach(sq => { sq.convoy = true; sq.columnLength = columnLength; });
   state.eventLog.unshift({ message: `Road march: ${column.length} units in column`, time: state.time, type: 'info' });
 }
 
@@ -219,6 +224,103 @@ function claimPassable(state: GameState, pos: Position, veh: boolean, claimed: (
   claimed.push({ ...p, radius }); return p;
 }
 
+// ---------- shared route (moving together) ----------
+/** Moves shorter than this (px) need no shared route: the group can see its slots. */
+const CORRIDOR_MIN = 12 * CELL;
+/** Distance between checkpoints on the shared route (px). */
+const CORRIDOR_STEP = 6 * CELL;
+/** The last stretch before the destination is free, so units fan out to their slots. */
+const CORRIDOR_TAIL = 5 * CELL;
+/** Share of a unit's formation offset it keeps on the march, and the cap (px). */
+const CORRIDOR_SPREAD = .6, CORRIDOR_MAX_OFFSET = 64;
+
+interface RoutePoint { p: Position; t: Position; }
+
+/**
+ * One route for a squad ordered to move together, planned for its least
+ * mobile member (a tank cannot cut through a wood the infantry could), as
+ * evenly spaced points with the direction of travel. Without it each unit
+ * runs its own A*: round a lake or a wood some went left and some right, and
+ * infantry took the short way through the trees while the armour drove round.
+ */
+export function groupRoute(state: GameState, members: Unit[], dest: Position, batch?: RouteBatch): RoutePoint[] {
+  const ground = members.filter(u => u.type !== 'helicopter');
+  if (!state.coordinatedMovement || ground.length < 2) return [];
+  const lead = ground.some(u => u.type === 'tank') ? 'tank' : ground.some(isVehicle) ? 'apc' : 'infantry';
+  const c = centroid(ground);
+  const from = findNearestPassableWorld(state.terrain, c.x, c.y, lead !== 'infantry', false, 6);
+  if (Math.hypot(dest.x - from.x, dest.y - from.y) < CORRIDOR_MIN) return [];
+  let route = findPath(state.terrain, from, dest, lead, true, batch);
+  if (!route.length) {
+    // The lead type cannot get in (armour sent into a wood): the shared route
+    // runs to the closest ground it can reach, the rest go on from there.
+    const edge = closestReachable(state.terrain, from, dest, lead);
+    if (edge) route = findPath(state.terrain, from, edge, lead, true, batch);
+  }
+  if (!route.length) return [];
+  const pts = [from, ...route];
+  const seg: number[] = [];
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) { seg.push(Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y)); total += seg[i - 1]; }
+  const out: RoutePoint[] = [];
+  let i = 0, before = 0;
+  for (let at = CORRIDOR_STEP; at < total - CORRIDOR_TAIL; at += CORRIDOR_STEP) {
+    while (i < seg.length - 1 && before + seg[i] < at) { before += seg[i]; i++; }
+    const a = pts[i], b = pts[i + 1], len = seg[i] || 1, k = (at - before) / len;
+    out.push({ p: { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k }, t: { x: (b.x - a.x) / len, y: (b.y - a.y) / len } });
+  }
+  return out;
+}
+
+/**
+ * A member's checkpoints along the shared route: beside the centre line at its
+ * place in the formation (so the squad travels as a band, not single file),
+ * on ground it can stand on, and none behind where it already is.
+ */
+export function routeCheckpoints(state: GameState, unit: Unit, route: RoutePoint[], side: number): Position[] {
+  if (unit.type === 'helicopter' || !route.length) return [];
+  const veh = isVehicle(unit);
+  const fits = (q: Position) => {
+    const cell = getTerrainAt(state.terrain, q.x, q.y);
+    return !!cell && cell.type !== 'water' && !cell.bridge && !deckUnder(state.terrain, q.x, q.y)
+      && isWorldFootprintPassable(state.terrain, q.x, q.y, veh, false);
+  };
+  const out: Position[] = [];
+  let started = false;
+  for (const { p, t } of route) {
+    // Checkpoints already passed (the unit stood ahead of the group's centre) are skipped.
+    if (!started && (p.x - unit.pos.x) * t.x + (p.y - unit.pos.y) * t.y < CELL) continue;
+    started = true;
+    for (const f of [1, .5, 0]) {
+      const q = { x: p.x - t.y * side * f, y: p.y + t.x * side * f };
+      if (fits(q)) { out.push(q); break; }
+    }
+  }
+  return out;
+}
+
+/** Widest a vehicle lane sits off the route's centre line (px). */
+const VEHICLE_LANES_MAX = 112, VEHICLE_LANE = 48;
+
+/**
+ * Each member's lane beside the shared route (px, + = right of travel).
+ * Every vehicle gets a lane of its own, in the left-to-right order the
+ * vehicles stand in now, so none has to merge in behind another or cut
+ * across it on the way. Infantry keep a tighter copy of their formation.
+ */
+export function routeLanes(members: Unit[], route: RoutePoint[], localOffsets: Record<string, Position>): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!route.length) return out;
+  const t = route[0].t, c = centroid(members);
+  const across = (u: Unit) => (u.pos.x - c.x) * -t.y + (u.pos.y - c.y) * t.x;
+  const vehicles = members.filter(isVehicle).sort((a, b) => across(a) - across(b) || (a.id < b.id ? -1 : 1));
+  const step = vehicles.length > 1 ? Math.min(VEHICLE_LANE, 2 * VEHICLE_LANES_MAX / (vehicles.length - 1)) : 0;
+  vehicles.forEach((u, i) => { out[u.id] = (i - (vehicles.length - 1) / 2) * step; });
+  for (const u of members) if (!isVehicle(u) && u.type !== 'helicopter')
+    out[u.id] = Math.max(-CORRIDOR_MAX_OFFSET, Math.min(CORRIDOR_MAX_OFFSET, (localOffsets[u.id]?.y ?? 0) * CORRIDOR_SPREAD));
+  return out;
+}
+
 // ---------- order issuing ----------
 export interface SquadMoveOptions {
   /** Queue as an extra waypoint instead of replacing the current route. */
@@ -353,7 +455,9 @@ export function issueSquadMove(
   }
   const batch = selected.length > 1 ? beginRouteBatch(state.terrain) : undefined;
   const squads: PlayerSquad[] = [];
+  const routes = new Map<number, { route: RoutePoint[]; from: Position; slots: Record<string, Position> }>();
   const commandId = state.nextMoveGroupId++;
+  const unreachable = new Set<Unit['type']>(), edges = new Set<number>();
 
   for (const block of plan) {
     const id = state.nextMoveGroupId++;
@@ -381,12 +485,15 @@ export function issueSquadMove(
     };
     squads.push(squad);
 
+    const route = groupRoute(state, block.members, block.dest, batch);
+    const lanes = routeLanes(block.members, route, block.localOffsets);
+    routes.set(id, { route, from: centroid(block.members), slots: block.slots });
     for (const u of block.members) {
       clearUnitOrders(u);
       u.squadId = id;
       u.groupSpeedCap = state.coordinatedMovement ? travelSpeed : null;
       u.moveGroupId = id;
-      setDestination(u, state, block.slots[u.id], false, batch);
+      setDestination(u, state, block.slots[u.id], false, batch, routeCheckpoints(state, u, route, lanes[u.id] ?? 0));
       if (!u.targetPos && u.type !== 'helicopter') {
         // Slot on ground this unit cannot reach (a vehicle slot in a wood or a
         // hedge): use the nearest reachable spot rather than standing still.
@@ -395,13 +502,36 @@ export function issueSquadMove(
         block.slots[u.id] = near;
         setDestination(u, state, near, false, batch);
         if (!u.targetPos) setDestination(u, state, findNearestPassableWorld(state.terrain, block.dest.x, block.dest.y, veh, false, 8), false, batch);
+        // No way in at all (armour sent into a wood, or a clearing ringed by
+        // trees): go as close as it can rather than stay behind on its own.
+        const edge = u.targetPos ? null : closestReachable(state.terrain, u.pos, block.slots[u.id], u.type, edges);
+        if (edge) {
+          block.slots[u.id] = edge;
+          setDestination(u, state, edge, false, batch);
+          if (u.targetPos) unreachable.add(u.type);
+        }
+        // A failed first search drops the unit from its group: it is back in it.
+        if (u.targetPos) { u.squadId = id; u.moveGroupId = id; u.groupSpeedCap = state.coordinatedMovement ? travelSpeed : null; }
       }
       u.arrivalFacing = block.facing;
       u.order = u.targetPos ? opts.attackMove ? 'attack_move' : 'move' : 'idle';
     }
   }
 
-  if (!opts.attackMove) setupRoadMarch(state, squads, dest);
+  if (unreachable.size) {
+    const names = [...unreachable].map(t => (t === 'apc' ? 'APCs' : t === 'tank' ? 'Tanks' : 'Infantry'));
+    state.eventLog.unshift({ message: `${names.join(' and ')} cannot get there: halting at the nearest reachable ground`, time: state.time, type: 'info' });
+  }
+  if (!opts.attackMove) {
+    const of = (u: Unit) => (u.squadId != null ? routes.get(u.squadId) : undefined);
+    setupRoadMarch(state, squads, dest,
+      u => { const r = of(u); return r?.route.length ? [r.from, ...r.route.map(q => q.p), dest] : null; },
+      u => {
+        const r = of(u);
+        if (!r?.route.length || !r.slots[u.id]) return;
+        setDestination(u, state, r.slots[u.id], false, batch, routeCheckpoints(state, u, r.route, 0));
+      });
+  }
 
   // Drop squads whose members were all re-tasked into the new squads.
   const live = new Map(state.units.map(u => [u.id, u]));
@@ -440,6 +570,11 @@ function resolveCrossings(members: Unit[], slots: Record<string, Position>) {
 }
 
 // ---------- per-frame squad maintenance ----------
+/** The unit's group is waiting for its infantry to board before it moves out. */
+export function heldForBoarding(state: GameState, unit: Unit): boolean {
+  return !!getSquad(state, unit)?.awaitBoarding?.length;
+}
+
 export function getSquad(state: GameState, unit: Unit): PlayerSquad | null {
   if (unit.squadId == null) return null;
   return state.playerSquads.find(s => s.id === unit.squadId) ?? null;
@@ -459,6 +594,14 @@ export function updatePlayerSquads(state: GameState, dt: number) {
     sq.memberIds = members.map(u => u.id);
     if (!members.length) continue;
     sq.anchor = centroid(members);
+    if (sq.awaitBoarding) {
+      // Still waiting while any of its infantry are on their way into an APC.
+      sq.awaitBoarding = sq.awaitBoarding.filter(id => { const b = byId.get(id); return !!b && b.alive && !b.insideOf && !!b.boardTarget; });
+      if (!sq.awaitBoarding.length || state.time > (sq.awaitUntil ?? 0)) {
+        sq.awaitBoarding = undefined;
+        state.eventLog.unshift({ message: 'Infantry aboard: moving out', time: state.time, type: 'info' });
+      }
+    }
     let delta = sq.targetFacing - sq.facing;
     while (delta > Math.PI) delta -= Math.PI * 2;
     while (delta < -Math.PI) delta += Math.PI * 2;
@@ -477,12 +620,22 @@ export function updatePlayerSquads(state: GameState, dt: number) {
     // the current leg. Casualties and separately retasked units are excluded.
     if (members.every(u => !u.targetPos && !u.path.length) && members.some(u => u.waypoints.length)) {
       const batch = beginRouteBatch(state.terrain);
+      const routes = new Map<number, RoutePoint[]>(), lanesBySquad = new Map<number, Record<string, number>>();
+      for (const sq of squads) {
+        const legs = members.filter(u => u.squadId === sq.id && u.waypoints.length);
+        if (!legs.length) continue;
+        const goal = centroid(legs.map(u => ({ ...u, pos: u.waypoints[0] })));
+        const route = groupRoute(state, legs, goal, batch);
+        routes.set(sq.id, route);
+        lanesBySquad.set(sq.id, routeLanes(legs, route, sq.localOffsets));
+      }
       for (const u of members) {
         const next = u.waypoints.shift();
         if (!next) continue;
         const sq = squads.find(s => s.id === u.squadId)!;
         sq.slots[u.id] = next; sq.state = 'moving'; u.settled = false;
-        setDestination(u, state, next, false, batch); u.arrivalFacing = next.facing ?? sq.targetFacing;
+        const via = routeCheckpoints(state, u, routes.get(sq.id) ?? [], lanesBySquad.get(sq.id)?.[u.id] ?? 0);
+        setDestination(u, state, next, false, batch, via); u.arrivalFacing = next.facing ?? sq.targetFacing;
         sq.targetFacing = u.arrivalFacing; sq.dest = { x: next.x, y: next.y };
         u.order = u.targetPos ? next.attackMove ? 'attack_move' : 'move' : 'idle';
       }
@@ -521,9 +674,6 @@ export function catchUpFactor(unit: Unit, squad: PlayerSquad): number {
 /** Stop a runaway leader; laggards catch up at their own attainable speed. */
 export function cohesionSpeedFactor(unit: Unit, squad: PlayerSquad): number {
   if (!squad.coordinated || squad.state === 'arrived') return 1;
-  // A column is meant to be long: its intervals, not the tail, set the pace.
-  if (squad.convoy && unit.convoyAhead !== undefined) return 1;
-  if (squad.convoy && unit.convoyAhead === undefined && unit.convoyGap === undefined) return 1;
   const progress = Math.max(0, Math.min(1, 1 - routeRemaining(unit) / Math.max(1, unit.routeLength ?? 1)));
   const routeLead = (progress - squad.progressFloor) * squad.commandLength;
   const to = unit.targetPos ?? squad.dest;
@@ -532,6 +682,14 @@ export function cohesionSpeedFactor(unit: Unit, squad: PlayerSquad): number {
   // stop a physically trailing unit just because its route is shorter.
   const physicalLead = ((unit.pos.x - squad.anchor.x) * dx + (unit.pos.y - squad.anchor.y) * dy) / length;
   const lead = Math.min(routeLead, Math.max(0, physicalLead) * 2);
+  if (squad.convoy) {
+    // A column is meant to be long: its intervals set the pace. Only once it
+    // stretches well past its length (the tail held up at a bend, a bridge or
+    // in mud) does the head ease off, and it stops rather than drive away.
+    const excess = lead - (squad.columnLength ?? 0) * 1.1;
+    const f = Math.min(1, Math.max(0, excess / squad.cohesionRadius));
+    return 1 - f * f * (3 - 2 * f);
+  }
   // Ease off continuously as a leader approaches the outer edge of the formation.
   // Abrupt speed bands made the front rank oscillate as the rear caught up.
   const fraction = Math.min(1, Math.max(0, (lead / Math.max(1, squad.cohesionRadius) - .22) / .78));
