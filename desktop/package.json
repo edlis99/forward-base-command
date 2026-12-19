@@ -1,0 +1,27 @@
+{
+  "name": "forward-base-command-desktop",
+  "productName": "Forward Base Command",
+  "version": "0.1.0",
+  "description": "Forward Base Command desktop build",
+  "main": "main.cjs",
+  "private": true,
+  "author": "Edvinas Benevičius",
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --win portable nsis --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "lt.forwardbasecommand.game",
+    "productName": "Forward Base Command",
+    "directories": { "output": "release" },
+    "files": ["main.cjs", "server.cjs", "app/**/*"],
+    "asar": true,
+    "win": { "artifactName": "ForwardBaseCommand-${version}-${arch}-${target}.${ext}" },
+    "portable": { "artifactName": "ForwardBaseCommand-${version}-portable.exe" },
+    "nsis": { "artifactName": "ForwardBaseCommand-${version}-setup.exe", "oneClick": false, "allowToChangeInstallationDirectory": true, "createDesktopShortcut": true }
+  }
+}
