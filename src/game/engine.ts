@@ -12,7 +12,7 @@ import { updateThreatMap } from './threatMap';
 import { updateSquads } from './squads';
 import { CELL_SIZE, MAP_COLS, MAP_ROWS, CP_PER_KILL, UNIT_STATS } from './constants';
 import { getMission } from './missions';
-import { issueSquadMove, updatePlayerSquads, planSquadMove, planToSlots } from './playerSquads';
+import { heldForBoarding, issueSquadMove, updatePlayerSquads, planSquadMove, planToSlots } from './playerSquads';
 import { refreshUnitGrid } from './spatialGrid';
 import { occupyCover, coverLabel } from './cover';
 
@@ -124,7 +124,8 @@ export function update(state: GameState, input: InputState, dt: number) {
         state.eventLog.unshift({ message: `${unit.type} boarded APC`, time: state.time, type: 'info' });
         continue;
       }
-      const driving = !!apc.finalDest && (!!apc.targetPos || apc.path.length > 0);
+      // An APC held for its boarders has its move order already: go to where it stands.
+      const driving = !!apc.finalDest && (!!apc.targetPos || apc.path.length > 0) && !heldForBoarding(state, apc);
       const meet = driving && distance(unit.pos, apc.pos) > 2 * CELL_SIZE ? apc.finalDest! : apc.pos;
       if (distance(unit.pos, meet) > CELL_SIZE / 2 && (!unit.finalDest || distance(unit.finalDest, meet) > CELL_SIZE)) {
         setDestination(unit, state, meet);

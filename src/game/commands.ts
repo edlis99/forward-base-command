@@ -1,8 +1,9 @@
-import { CommandMarkerType, FormationType, GameState, Position, Stance, Team, Unit } from './types';
+import { CommandMarkerType, FormationType, GameState, PlayerSquad, Position, Stance, Team, Unit } from './types';
 import { canDigHere, getTerrainAt, isFootprintPassable } from './terrain';
 import { clearUnitOrders, distance, setDestination } from './units';
 import { isVisibleTo } from './awareness';
 import { issueSquadMove } from './playerSquads';
+import { selectUnits } from './selection';
 import { coverLabel, occupyCover } from './cover';
 import { deployRadio, layOutSpawn } from './fob';
 import { CELL_SIZE } from './constants';
@@ -44,6 +45,8 @@ function owned(state: GameState, team: Team, ids: unknown, opts: { onBoard?: boo
   return state.units.filter(u => want.has(u.id) && u.alive && u.team === team && (opts.onBoard || !u.insideOf));
 }
 
+/** Longest a force waits for its infantry to board before it moves out anyway (s). */
+const BOARDING_WAIT_LIMIT = 60;
 /** An APC this close to the infantry boarding it waits for them; farther away it drives to meet them. */
 const PICKUP_WAIT = 2.5 * CELL_SIZE;
 /** How far short of the middle of the group the APC stops, so it does not drive into the soldiers. */
@@ -77,17 +80,31 @@ export function applyCommand(state: GameState, team: Team, cmd: Command): Comman
       if (cmd.x < 0 || cmd.y < 0 || cmd.x > state.mapWidth || cmd.y > state.mapHeight) return fail('destination off the map');
       if (cmd.facing !== undefined && !finite(cmd.facing)) return fail('bad facing');
       if (cmd.widthScale !== undefined && !(finite(cmd.widthScale) && cmd.widthScale > 0 && cmd.widthScale < 10)) return fail('bad width');
-      const units = owned(state, team, cmd.unitIds);
+      let units = owned(state, team, cmd.unitIds);
       if (!units.length) return fail('no controllable units');
       const dest: Position = { x: cmd.x, y: cmd.y };
       const opts = { facing: cmd.facing, widthScale: cmd.widthScale, formation: cmd.formation };
+      // Moving a force while some of its infantry are still climbing into an
+      // APC: they carry on boarding and ride along. The APC joins the move, and
+      // the vehicles wait until everyone is aboard, then move out together.
+      const isCarrier = (id: string | null) => !!id && state.units.some(a => a.id === id && a.alive && a.type === 'apc' && a.team === team && a.passengers.length < 4);
+      const boarders = units.some(u => u.type === 'tank' || u.type === 'apc') ? units.filter(u => u.type === 'infantry' && isCarrier(u.boardTarget)) : [];
+      if (boarders.length) {
+        const carriers = state.units.filter(a => boarders.some(b => b.boardTarget === a.id) && !a.insideOf);
+        units = [...units.filter(u => !boarders.includes(u)), ...carriers.filter(a => !units.includes(a))];
+        state.eventLog.unshift({ message: `Waiting for ${boarders.length} infantry to board, then moving out`, time: state.time, type: 'info' });
+      }
+      const awaitBoarding = (squads: PlayerSquad[]) => {
+        if (!boarders.length) return;
+        for (const sq of squads) { sq.awaitBoarding = boarders.map(b => b.id); sq.awaitUntil = state.time + BOARDING_WAIT_LIMIT; }
+      };
 
       // Right-click on a tactical object occupies its firing positions.
       if (!cmd.queue && !cmd.attackMove) {
         const assigned = occupyCover(state, units, dest);
         if (assigned.size > 0) {
           const remaining = units.filter(u => !assigned.has(u.id));
-          if (remaining.length) issueSquadMove(state, remaining, dest, opts);
+          if (remaining.length) awaitBoarding(issueSquadMove(state, remaining, dest, opts));
           const cell = getTerrainAt(state.terrain, dest.x, dest.y)!;
           state.eventLog.unshift({ message: `${assigned.size} infantry taking cover: ${coverLabel(cell)}`, time: state.time, type: 'info' });
           pushMarker(state, 'hold', dest, team);
@@ -95,7 +112,7 @@ export function applyCommand(state: GameState, team: Team, cmd: Command): Comman
         }
       }
       const onCapture = state.capturePoints.some(cp => Math.hypot(cp.pos.x - dest.x, cp.pos.y - dest.y) < cp.radius);
-      issueSquadMove(state, units, dest, { ...opts, queue: !!cmd.queue, attackMove: !!cmd.attackMove });
+      awaitBoarding(issueSquadMove(state, units, dest, { ...opts, queue: !!cmd.queue, attackMove: !!cmd.attackMove }));
       pushMarker(state, onCapture ? 'capture' : cmd.attackMove ? 'attack_move' : 'move', dest, team);
       return { ok: true };
     }
@@ -181,6 +198,7 @@ export function applyCommand(state: GameState, team: Team, cmd: Command): Comman
       for (const apc of apcs) {
         for (const unit of state.units.filter(u => u.boardTarget === apc.id)) clearUnitOrders(unit);
         let unloaded = 0;
+        const dismounted: string[] = [];
         for (const id of [...apc.passengers]) {
           const passenger = state.units.find(u => u.id === id && u.alive && u.insideOf === apc.id);
           if (!passenger) { apc.passengers = apc.passengers.filter(pid => pid !== id); continue; }
@@ -204,8 +222,12 @@ export function applyCommand(state: GameState, team: Team, cmd: Command): Comman
           passenger.facing = apc.facing;
           passenger.order = 'hold_position';
           apc.passengers = apc.passengers.filter(pid => pid !== id);
+          dismounted.push(passenger.id);
           unloaded++;
         }
+        // Unloading a selected APC: the soldiers join the selection and hold
+        // where they got out, ready for their next order.
+        if (team === 'player' && apc.selected && dismounted.length) selectUnits(state, dismounted, 'add');
         state.eventLog.unshift({ message: unloaded ? `APC unloaded ${unloaded} infantry` : 'APC: no safe dismount space or no passengers', time: state.time, type: 'info' });
       }
       return { ok: true };

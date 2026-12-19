@@ -116,6 +116,45 @@ const searchCost = new Float64Array(MAP_COLS * MAP_ROWS);
 const searchStamp = new Uint32Array(MAP_COLS * MAP_ROWS);
 let searchGeneration = 0;
 
+/**
+ * The ground nearest to `goal` that a unit of this type can actually reach
+ * from `start` (a flood over its passable cells), or null. For a destination
+ * it cannot get to at all, such as a tank sent into a wood or a clearing
+ * ringed by trees: it drives as close as it can instead of staying behind.
+ */
+export function closestReachable(terrain: TerrainCell[][], start: Position, goal: Position, type: UnitType, taken?: Set<number>, maxCells = 40000): Position | null {
+  if (type === 'helicopter') return { ...goal };
+  const vehicle = type === 'tank' || type === 'apc';
+  const sx = Math.floor(start.x / CELL_SIZE), sy = Math.floor(start.y / CELL_SIZE);
+  if (sx < 0 || sy < 0 || sx >= MAP_COLS || sy >= MAP_ROWS) return null;
+  const gx = goal.x / CELL_SIZE - .5, gy = goal.y / CELL_SIZE - .5;
+  searchGeneration = (searchGeneration + 1) >>> 0;
+  if (!searchGeneration) { searchStamp.fill(0); searchGeneration = 1; }
+  const generation = searchGeneration;
+  const from = sy * MAP_COLS + sx;
+  const queue = new Int32Array(Math.min(count, maxCells + 8)), steps = new Int32Array(queue.length);
+  // Nearest to the goal, with a little weight on the drive there: of two
+  // edges about as close, the one on this side, not the far side of a wood.
+  const score = (x: number, y: number, n: number) => Math.hypot(x - gx, y - gy) + n * .3;
+  let head = 0, tail = 0, best = from, bestScore = score(sx, sy, 0);
+  queue[tail++] = from; searchStamp[from] = generation;
+  while (head < tail && tail < queue.length - 8) {
+    const at = head++, cur = queue[at], x = cur % MAP_COLS, y = (cur / MAP_COLS) | 0;
+    const sc = score(x, y, steps[at]);
+    if (sc < bestScore && !taken?.has(cur)) { bestScore = sc; best = cur; }
+    const mask = exits(terrain, x, y, vehicle, true);
+    for (let i = 0; i < NEIGH.length; i++) {
+      if (!(mask & (1 << i))) continue;
+      const k = (y + NEIGH[i][1]) * MAP_COLS + x + NEIGH[i][0];
+      if (searchStamp[k] === generation) continue;
+      searchStamp[k] = generation; steps[tail] = steps[at] + 1; queue[tail++] = k;
+    }
+  }
+  if (best === from) return null;
+  taken?.add(best);
+  return { x: (best % MAP_COLS + .5) * CELL_SIZE, y: (Math.floor(best / MAP_COLS) + .5) * CELL_SIZE };
+}
+
 /** A* over terrain grid. Returns smoothed list of world-space waypoints (excluding start). */
 export function findPath(
   terrain: TerrainCell[][],

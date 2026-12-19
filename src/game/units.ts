@@ -3,7 +3,7 @@ import { Unit, UnitType, Team, Position, GameState, Stance } from './types';
 import { random } from './rng';
 import { HIGH_GROUND } from './terrain';
 import { isHumanTeam } from './controllers';
-import { CONVOY_RELEASE } from './playerSquads';
+import { CONVOY_RELEASE, convoyGap } from './playerSquads';
 import {
   UNIT_STATS, CELL_SIZE, VETERANCY_THRESHOLDS, VETERANCY_BONUSES, MOVING_ACC_PENALTY, STATIONARY_ACC_BONUS,
   RETARGET_INTERVAL, RETARGET_HYSTERESIS, MAX_ENGAGE_TIME, DISENGAGE_GRACE, CHASE_STANDOFF, TARGET_LOST_TIMEOUT,
@@ -14,7 +14,7 @@ import { alignBridgeCrossings, canRoundBend, findPath, type RouteBatch } from '.
 import { COMMITTED, crossingOf, deckFree, LANE_ZONE, lanesOf, laneSpeedFactor, laneSteer, outOfLane, waitingBay } from './bridgeTraffic';
 import { isVisibleTo } from './awareness';
 import { getUnitGrid, queryNeighbors } from './spatialGrid';
-import { spacingRadius, getSquad, cohesionSpeedFactor, catchUpFactor } from './playerSquads';
+import { spacingRadius, getSquad, cohesionSpeedFactor, catchUpFactor, heldForBoarding } from './playerSquads';
 
 let nextId = 1;
 /** Id counter control: a match owns its counter (state.nextUnitId) so ids never depend on other matches in the process. */
@@ -98,6 +98,8 @@ export function checkVeterancy(unit: Unit): string | null {
 }
 
 function isVehicle(u: Unit) { return u.type === 'tank' || u.type === 'apc'; }
+/** How far ahead a driver watches for the vehicle in front (px): a little over a march interval. */
+const VEHICLE_LOOKAHEAD = 2.6 * CELL_SIZE;
 
 /** Cancel deferred actions as well as movement when replacing a player order. */
 export function clearUnitOrders(unit: Unit) {
@@ -121,8 +123,12 @@ export function clearUnitOrders(unit: Unit) {
   unit.order = 'idle';
 }
 
-/** Set destination using A* pathfinding. Stores `finalDest` for re-paths. */
-export function setDestination(unit: Unit, state: GameState, dest: Position, repath = false, batch?: RouteBatch) {
+/**
+ * Set destination using A* pathfinding. Stores `finalDest` for re-paths.
+ * `via`: checkpoints to pass on the way, in order (a group's shared route),
+ * so units sent together cannot pick different ways round a lake or a wood.
+ */
+export function setDestination(unit: Unit, state: GameState, dest: Position, repath = false, batch?: RouteBatch, via?: Position[]) {
   // A recovery path must not reset formation progress and strand the leaders.
   const fractionLeft = repath ? Math.min(1, routeRemaining(unit) / Math.max(1, unit.routeLength ?? 1)) : 1;
   if (!repath) {
@@ -134,7 +140,18 @@ export function setDestination(unit: Unit, state: GameState, dest: Position, rep
   const reachableDest = findNearestPassableWorld(state.terrain, dest.x, dest.y, vehicle, helicopter, 12);
   unit.finalDest = { ...reachableDest };
   // Over a bridge, units drive the deck end to end (rule M14).
-  const route = findPath(state.terrain, unit.pos, reachableDest, unit.type, true, batch);
+  let route: Position[] = [];
+  if (via?.length && !helicopter) {
+    let from = unit.pos;
+    for (const p of via) {
+      const leg = findPath(state.terrain, from, p, unit.type, true, batch);
+      if (!leg.length) continue;
+      route.push(...leg); from = route[route.length - 1];
+    }
+    const last = findPath(state.terrain, from, reachableDest, unit.type, true, batch);
+    route = last.length ? route.concat(last) : [];
+  }
+  if (!route.length) route = findPath(state.terrain, unit.pos, reachableDest, unit.type, true, batch);
   const path = helicopter ? route : alignBridgeCrossings(state.terrain, unit.pos, route, vehicle);
   if (path.length === 0) {
     unit.targetPos = null;
@@ -155,7 +172,9 @@ export function setDestination(unit: Unit, state: GameState, dest: Position, rep
 /** Local avoidance via spatial grid: keeps per-type personal spacing. */
 function separation(unit: Unit, state: GameState) {
   let sx = 0, sy = 0, pace = 1;
-  const radius = Math.max(32, spacingRadius(unit) * 2);
+  const veh = isVehicle(unit) && unit.targetPos != null;
+  // A driver looks a full march interval ahead, not just past the bumper.
+  const radius = veh ? VEHICLE_LOOKAHEAD : Math.max(32, spacingRadius(unit) * 2);
   const grid = getUnitGrid(state);
   const to = unit.targetPos ?? unit.pos;
   const routeLength = Math.hypot(to.x - unit.pos.x, to.y - unit.pos.y) || 1;
@@ -171,6 +190,29 @@ function separation(unit: Unit, state: GameState) {
     // opposed; otherwise choose the open side of the nearby friendly.
     const along = -dx * forwardX - dy * forwardY;
     const lateral = dx * forwardY - dy * forwardX;
+    // March discipline: a vehicle behind another friendly vehicle in its lane,
+    // going the same way (or halted on the move), keeps its interval and
+    // follows. It does not nose up to the hull ahead and swerve round it.
+    // A group-mate held for the group with this vehicle right behind it in its
+    // lane is waiting for the queue it is blocking: tell it to drive on.
+    if (veh && isVehicle(o) && o.targetPos && o.squadId != null && o.squadId === unit.squadId && along > 0
+      && along < convoyGap(unit, o) * 1.2 && Math.abs(lateral) < min * 1.15) o.tailgatedAt = state.time;
+    // One held for the group may be waiting for this very unit: pass it instead.
+    if (veh && isVehicle(o) && o.targetPos && o.waiting !== 'formation' && (o.groupHold ?? 1) > .6 && !unit.convoyAhead && along > 0 && Math.abs(lateral) < min * 1.15) {
+      const speed = Math.hypot(o.vel.x, o.vel.y);
+      const sameWay = speed > 2 ? (o.vel.x * forwardX + o.vel.y * forwardY) > speed * .5
+        : Math.cos(o.facing - Math.atan2(forwardY, forwardX)) > .5;
+      // Only behind one further on (nearer its destination): the queue has a
+      // head that is never waiting on anyone, so it cannot close in a loop.
+      const remaining = routeRemaining(unit), theirs = routeRemaining(o);
+      if (sameWay && (theirs < remaining || (theirs === remaining && o.id < unit.id))) {
+        const gap = convoyGap(unit, o);
+        const follow = Math.max(0, Math.min(1, (along - gap * .45) / (gap * .55)));
+        pace = Math.min(pace, follow);
+        if (d < min) { const w = (min - d) / min; sx += (dx / d) * w; sy += (dy / d) * w; }
+        continue;
+      }
+    }
     if (along > 0 && along < min + 18 && Math.abs(lateral) < min && d < min + 18) {
       const side = lateral > 2 ? -1 : 1;
       // Ease into avoidance on approach instead of switching on a full sidestep at the radius.
@@ -217,6 +259,13 @@ export function moveUnit(unit: Unit, dt: number, state: GameState) {
   // Suppressed/pinned units don't move
   if (unit.prone && unit.suppression > 0.5) {
     unit.vel.x *= 0.7; unit.vel.y *= 0.7;
+    return;
+  }
+
+  // Ordered to move out once its infantry are aboard: wait for them.
+  if (unit.targetPos && heldForBoarding(state, unit)) {
+    unit.vel.x *= .5; unit.vel.y *= .5;
+    unit.waiting = 'formation'; unit.lastProgressTime = state.time; unit.stuckTimer = 0;
     return;
   }
 
@@ -363,7 +412,11 @@ export function moveUnit(unit: Unit, dt: number, state: GameState) {
   // Never hold for the group on a bridge or just off its ends: a unit waiting
   // there blocks the deck for everyone behind it (rule M14).
   const onCrossing = lane || (!heli && !!deckUnder(state.terrain, unit.pos.x, unit.pos.y, veh ? BRIDGE_CLEARANCE + 2 : BRIDGE_CLEARANCE, 6));
-  const cohesionFactor = squad && !onCrossing ? cohesionSpeedFactor(unit, squad) : 1;
+  let cohesionFactor = squad && !onCrossing ? cohesionSpeedFactor(unit, squad) : 1;
+  // A vehicle with a group-mate queued right behind it drives on: holding it
+  // for the stragglers would hold up the very vehicle it is waiting for.
+  if (unit.tailgatedAt !== undefined && state.time - unit.tailgatedAt < .3) cohesionFactor = Math.max(cohesionFactor, .9);
+  unit.groupHold = cohesionFactor;
   const attainable = availableSpeed(unit, state);
   const catchUp = squad ? catchUpFactor(unit, squad) : 1;
   const pacedSpeed = unit.groupSpeedCap == null ? attainable : Math.min(attainable, unit.groupSpeedCap * catchUp);
@@ -394,6 +447,10 @@ export function moveUnit(unit: Unit, dt: number, state: GameState) {
         unit.vel.x *= .6; unit.vel.y *= .6; unit.waiting = 'formation'; unit.lastProgressTime = state.time; return;
       }
     }
+  }
+  if (sep.pace < .03) {
+    // Holding the interval behind the vehicle ahead is waiting, not being stuck.
+    unit.vel.x *= .6; unit.vel.y *= .6; unit.waiting = 'interval'; unit.lastProgressTime = state.time; return;
   }
   const speed = pacedSpeed * sep.pace * alignFactor * cohesionFactor * arrivalFactor * convoyFactor * laneFactor * (unit.reversing ? REVERSE_SPEED : 1);
 
@@ -853,6 +910,8 @@ export function updateCombat(unit: Unit, dt: number, state: GameState): { killMs
           p.insideOf = null;
           p.pos = { x: target.pos.x + (random(state) - 0.5) * 20, y: target.pos.y + (random(state) - 0.5) * 20 };
           p.health *= 0.6;
+          // Survivors of a selected APC are selected in its place.
+          if (target.selected && p.team === 'player') p.selected = true;
         }
       }
       target.passengers = [];

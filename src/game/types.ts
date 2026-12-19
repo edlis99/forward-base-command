@@ -77,7 +77,12 @@ export interface Unit {
   coverTarget?: Position;
   arrivalFacing?: number;
   routeLength?: number;
-  waiting?: 'formation' | 'traffic';
+  /** formation: held for the group; traffic: queued for a bridge deck; interval: keeping distance behind the vehicle ahead. */
+  waiting?: 'formation' | 'traffic' | 'interval';
+  /** This tick's group pacing factor (1 = free, 0 = held for the group). */
+  groupHold?: number;
+  /** Last time (s) a group-mate queued at its interval behind this vehicle. */
+  tailgatedAt?: number;
   /** Earliest time for the next drive-round detour (movement rule M13). */
   detourAt?: number;
   /** Road march (movement rule M10): the unit ahead in the column, and the interval to keep (px). */
@@ -231,6 +236,12 @@ export interface PlayerSquad {
   localOffsets: Record<string, Position>;
   /** Moving as a road column: keeps intervals instead of holding leaders back for the tail. */
   convoy?: boolean;
+  /** Road march: the column's length with every member at its interval (px). */
+  columnLength?: number;
+  /** Infantry the group waits for to finish boarding their APC before it moves out. */
+  awaitBoarding?: string[];
+  /** Give up waiting for the boarders at this time (s). */
+  awaitUntil?: number;
   compression: number;
   state: 'moving' | 'arrived';
   lastReslot: number;
