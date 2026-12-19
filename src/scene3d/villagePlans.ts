@@ -12,9 +12,10 @@ export { METRE } from './worldScale';
 /** Paved seating in place of vegetable beds on some residential plots.
  * The apple tree keeps the back left corner. The path enters from +z. */
 export function patioPlan(cell: TerrainCell, x: number, z: number) {
-  if (cell.settlementId !== 'leipalingis' || cell.yard !== 'garden') return null;
+  if (!cell.settlementId || cell.yard !== 'garden') return null;
   const layout = hash2(x + 79, z + 113);
-  if (layout >= .4) return null;
+  const urban = cell.settlementId === 'leipalingis' || cell.settlementId === 'seirijai';
+  if (layout >= (urban ? .4 : .26)) return null;
   return layout < .2 ? { x: 2.65, z: -2.8, pergola: true } : { x: -2.16, z: .6, pergola: false };
 }
 
@@ -31,7 +32,7 @@ export function brickPlan(x: number, z: number, local = false) {
 /** Broader houses face the street with their eaves, not the short gable.
  * The projecting entry wing and its roof are offset towards one end. */
 export function crossHouse(cell: TerrainCell, x: number, z: number) {
-  if (cell.estate || cell.settlementId !== 'leipalingis' ||
+  if (cell.estate || !cell.settlementId ||
       (cell.buildingKind !== 'house' && cell.buildingKind !== 'brick') || hash2(x + 19, z + 61) > .42) return null;
   const brick = cell.buildingKind === 'brick';
   return { W: 11.2 + hash2(x + 11, z) * 1.92, D: 8.15 + hash2(x, z + 13) * 1.18, zc: -1.27, P: .58,
@@ -42,7 +43,7 @@ const ridgeHeight = (eave: number, span: number, pitch: number) => eave + span /
 /** A house's chimney in its cell's local frame (metres) and the height of its top, or null. */
 export function chimneyOf(cell: TerrainCell, x: number, z: number): { lx: number; lz: number; top: number } | null {
   if (cell.type !== 'urban' || cell.estate) return null;
-  const local = cell.settlementId === 'leipalingis';
+  const local = !!cell.settlementId;
   const cross = crossHouse(cell, x, z);
   if (cross) return { lx: -cross.wing, lz: cross.zc - .34, top: ridgeHeight(cross.P + cross.E, cross.D, cross.pitch) + .89 };
   if ((cell.buildingKind ?? 'house') === 'house') {

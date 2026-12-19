@@ -11,7 +11,7 @@ export function drawCampaignMap(ctx: CanvasRenderingContext2D, terrain: TerrainC
   ctx.save(); ctx.setTransform(width / MAP_COLS, 0, 0, height / MAP_ROWS, 0, 0);
   ctx.fillStyle = COLORS.open; ctx.fillRect(0, 0, MAP_COLS, MAP_ROWS);
   terrain.forEach((row, y) => row.forEach((c, x) => {
-    ctx.fillStyle = c.yard ? '#91a168' : COLORS[c.roadName ? 'open' : c.type] ?? COLORS.open;
+    ctx.fillStyle = c.yard ? '#91a168' : COLORS[c.roadName || c.estate ? 'open' : c.type] ?? COLORS.open;
     ctx.fillRect(x, y, 1, 1);
   }));
   for (const town of SETTLEMENTS) {
@@ -24,7 +24,15 @@ export function drawCampaignMap(ctx: CanvasRenderingContext2D, terrain: TerrainC
   terrain.forEach((row, y) => row.forEach((c, x) => {
     if (c.type !== 'urban') return;
     ctx.fillStyle = c.buildingKind === 'church' ? '#fae6a7' : '#e2d1ad';
-    ctx.fillRect(x + .14, y + .14, .72, .72);
+    const site = c.estate;
+    if (!site) ctx.fillRect(x + .14, y + .14, .72, .72);
+    else if (site.x === x && site.z === y) {
+      ctx.save();
+      ctx.translate(site.cx, site.cz);
+      ctx.rotate(site.angle);
+      ctx.fillRect(-site.span / 2 + .1, -.35, site.span - .2, .7);
+      ctx.restore();
+    }
   }));
   if (labels) {
     ctx.font = `${18 * MAP_COLS / width}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';

@@ -92,9 +92,11 @@ describe('roads by the Lithuanian traffic rules', () => {
     expect(found / tees).toBeGreaterThan(.95);
   });
 
-  it("makes Seirijai's market square a roundabout: the round sign and 203 at every entry, with give-way triangles", () => {
+  it("marks the southern Seirijai roundabout: the round sign and 203 at every entry, with give-way triangles", () => {
     const j = plan.junctions.find(k => k.control === 'roundabout')!;
     expect(j.settlement?.id).toBe('seirijai');
+    expect(j.y).toBeGreaterThan(j.settlement!.y + 14);
+    expect(new Set(j.legs.map(l => l.road.ref))).toEqual(new Set(['180', '2507']));
     expect(plan.roundabouts).toHaveLength(1);
     const entries = plan.posts.filter(p => has(p, 'roundabout') && has(p, 'give-way') && near(p, j, 3));
     expect(entries.length).toBe(j.legs.length);
@@ -163,6 +165,7 @@ describe('roads by the Lithuanian traffic rules', () => {
 
   it('marks zebra crossings with 533 "Pėsčiųjų perėja" on both sides', () => {
     const zebras = plan.markings.filter(m => m.type === 'zebra');
+    expect(zebras.some(z => Math.hypot(z.x - 224.4, z.y - 44.2) < .3)).toBe(true);
     expect(zebras.length).toBeGreaterThan(5);
     for (const z of zebras) {
       // One on each side of the road (crossings close together may share the verge with a neighbour's).

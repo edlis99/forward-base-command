@@ -17,7 +17,7 @@ import { roadEdgeAt, roadHalfWidth, roadKind } from './roadMaterial';
  * - Main roads are warned of side-road junctions and roundabouts ahead,
  *   and their centre line turns continuous (1.1) before every junction and
  *   pedestrian crossing.
- * - Seirijai's market square is a roundabout (round sign plus 203 at every
+ * - Seirijai's southern entrance is a roundabout (round sign plus 203 at every
  *   entry), Leipalingis's central crossroads is controlled by traffic lights
  *   (a light and a stop line on every approach, crossings marked for signals,
  *   1.13.3).
@@ -121,7 +121,7 @@ const onAnyRoad = (p: Pt) => roadEdgeAt(p[0], p[1], 1.5) > -.06;
  * The roads with a vertex added wherever a junction point of others (a road's end, or a vertex two
  * roads share) lies part-way along one of their segments: the map data does not always share a
  * vertex there, and those junctions were missed - a road ending on another, or running straight
- * through where others meet (as the state road through Seirijai's market square).
+ * through where others meet.
  */
 function withTees(roads: MapRoad[]): MapRoad[] {
   const key = (q: number[]) => `${Math.round(q[0] * 10)},${Math.round(q[1] * 10)}`;
@@ -246,7 +246,11 @@ export function planTraffic(roads: MapRoad[] = LEIPALINGIS_ROADS): TrafficPlan {
   const junctions = findJunctions(roads);
   const posts: SignPost[] = [], markings: Marking[] = [], signals: SignalHead[] = [], roundabouts: Roundabout[] = [];
   const solidLines: TrafficPlan['solidLines'] = [], lineGaps: TrafficPlan['lineGaps'] = [];
-  const signals0 = centreJunction(junctions, 'leipalingis'), ring0 = centreJunction(junctions, 'seirijai');
+  const signals0 = centreJunction(junctions, 'leipalingis');
+  // The mapped roundabout serves routes 180 and 2507. The market by
+  // Vytauto street has ordinary intersections, with no central island.
+  const ring0 = junctions.find(j => j.settlement?.id === 'seirijai' &&
+    j.legs.some(l => l.road.ref === '180') && j.legs.some(l => l.road.ref === '2507'));
   if (signals0) signals0.control = 'signals';
   if (ring0) ring0.control = 'roundabout';
   // A side street joining one of the lit junction's roads right by it comes under the lights too:
@@ -365,9 +369,11 @@ export function planTraffic(roads: MapRoad[] = LEIPALINGIS_ROADS): TrafficPlan {
     }
   }
 
-  // Zebra crossings in the centres of towns, on their busiest paved road, clear of junctions.
-  for (const s of SETTLEMENTS) {
-    if (s.size !== 'centre' && s.size !== 'town') continue;
+  // The school gate and sports ground also need a crossing over Algirdo.
+  const crossingAreas = SETTLEMENTS.filter(s => s.size === 'centre' || s.size === 'town')
+    .map(({ x, y, rx, ry }) => ({ x, y, rx, ry }));
+  crossingAreas.push({ x: 224.4, y: 44.2, rx: 4, ry: 4 });
+  for (const s of crossingAreas) {
     let best: { road: MapRoad; d: number; s: number } | null = null;
     const nearJunctions = junctions.filter(j => Math.abs(j.x - s.x) < s.rx && Math.abs(j.y - s.y) < s.ry);
     for (const road of roads) {
@@ -407,7 +413,9 @@ export function planTraffic(roads: MapRoad[] = LEIPALINGIS_ROADS): TrafficPlan {
         const r = rightOf([-face[0], -face[1]]);
         for (const shift of [0, .25, .5, .8]) {
           const at: Pt = [p[0] + r[0] * (hw + VERGE) + face[0] * shift, p[1] + r[1] * (hw + VERGE) + face[1] * shift];
-          if (onAnyRoad(at) || onBridge(at)) continue;
+          // The cached ring mask becomes available only after this plan is built.
+          if (onAnyRoad(at) || onBridge(at) ||
+              roundabouts.some(q => Math.hypot(at[0] - q.x, at[1] - q.y) < q.ring + q.hw + .12)) continue;
           posts.push({ x: at[0], y: at[1], facing: Math.atan2(face[1], face[0]), plates });
           return;
         }

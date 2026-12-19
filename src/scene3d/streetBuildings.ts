@@ -16,6 +16,7 @@ export const STOREY = 3.08;
 /** Use dimensions in metres before conversion to map cells. At distance
  * keep the full roof, walls, towers and projecting wings, with no fittings. */
 export function townSilhouette(shape: Shape, [w, h, d]: V3) {
+  if (shape === 'cone' || shape === 'cylinder') return w > 3;
   if (shape === 'gable' || shape === 'hip' || shape === 'slope' || shape === 'spire') return true;
   return shape === 'box' && Math.min(w, d) > 2 && (h > 1 || Math.max(w, d) > 7);
 }
@@ -55,6 +56,64 @@ export function streetBuilding(site: StreetSite, put: Put) {
   };
   // Deep foundations meet the terrain at both ends of a sloping street.
   box(0, (base - 1.6) / 2, 0, w + .22, base + 1.6, d + .22, plinth, 'plaster');
+  if (style === 'church') {
+    // Seirijai. The tower faces west (-x) across Vytauto, the rounded
+    // sanctuary closes the eastern end of the nave.
+    const cream = '#e6deca', trim = '#faf4de', roof = '#5c6466';
+    const west = -w / 2, tower = west + 3.12;
+    box(-1.6, 4.65, 0, w - 5.2, 8.7, d, cream, 'plaster');
+    box(-1.6, 8.93, 0, w - 4.78, .45, d + .58, trim);
+    put('hip', [-1.6, 9.1, 0], [d + 1.16, 5.32, w - 4.38], roof, 'metal', [0, Math.PI / 2, 0]);
+    put('cylinder', [w / 2 - 4.65, 3.67, 0], [9.18, 7.38, 9.18], cream, 'plaster');
+    put('cone', [w / 2 - 4.65, 9.04, 0], [10, 3.45, 10], roof, 'metal');
+    for (const sign of [-1, 1]) {
+      for (let i = 0; i < 5; i++) {
+        const a = -7.58 + 3.95 * i;
+        box(a, 4.86, sign * (front + .1), 1.9, 4.92, .22, trim);
+        box(a, 4.86, sign * (front + .22), 1.42, 4.34, .08, '#44565c');
+        box(a, 4.86, sign * (front + .28), .10, 4.38, .08, trim);
+        box(a, 5.93, sign * (front + .28), 1.46, .10, .08, trim);
+        box(a - 1.81, 4.6, sign * front, .52, 8.26, .8, trim);
+      }
+    }
+    box(tower, 9, 0, 6.24, 18, 6.4, cream, 'plaster');
+    for (const y of [8.44, 13.42, 17.7]) box(tower, y, 0, 6.93, .41, 7.08, trim);
+    for (const sign of [-1, 1]) {
+      box(tower, 15.58, sign * 3.24, 1.76, 2.45, .15, '#494443');
+      box(tower + sign * 3.16, 15.58, 0, .15, 2.45, 1.76, '#494443');
+      box(west - .11, 6.64, sign * 2.49, .42, 13.48, .54, trim);
+    }
+    box(west - .06, 2.42, 0, .29, 4.11, 2.42, '#5d4237', 'timber');
+    box(west - .23, 4.68, 0, .74, .44, 3.56, trim);
+    put('cylinder', [west - .18, 10.96, 0], [2.4, .18, 2.4], '#52616a', 'plain', [0, 0, Math.PI / 2]);
+    for (let i = 0; i < 3; i++) box(west - .18 - i * .38, .2 - i * .08, 0, .5, .64 - i * .16, 3.26 + .29 * i, plinth);
+    put('spire', [tower, 18, 0], [7.28, 8.7, 7.41], roof, 'metal');
+    box(tower, 27.1, 0, .19, 2.3, .19, '#403b38');
+    box(tower, 27.59, 0, .19, .18, 1.35, '#403b38');
+    return;
+  }
+  if (style === 'works') {
+    // Render a farm store or a repair workshop, with a lower office on
+    // the end and wide folding doors opening onto the apron.
+    const end = w / 2, shed = w - 8, dark = seed % 2 ? '#50574d' : '#73564c';
+    box(-4, 2.92, 0, shed, 5.56, d, '#b4a58c', 'brick');
+    put('gable', [-4, 5.7, 0], [d, 2.42, shed], '#a19987', 'timber', [0, Math.PI / 2, 0]);
+    put('slope', [-4, 5.63, 0], [d + 1.15, 2.78, shed + .8], dark, 'metal', [0, Math.PI / 2, 0]);
+    const bays = span + 1;
+    for (let i = 0; i < bays; i++) {
+      const px = -end + (i + .5) * shed / bays;
+      box(px, 2.43, front + .09, 4.74, 4.77, .24, '#554c43');
+      box(px, 2.37, front + .24, 4.28, 4.5, .14, dark, 'metal');
+      box(px, 2.4, front + .35, .1, 4.5, .12, '#a6997f');
+      for (const sign of [-1, 1]) box(px + sign * 1.06, 3.58, front + .34, 1.54, .69, .08, '#263c42');
+      box(px, 3.78, -front - .08, 4.6, 1.47, .24, '#596768');
+    }
+    box(end - 4, 1.95, .6, 8, 3.9, d - 1.2, tint, 'plaster');
+    box(end - 4, 4, .6, 8.6, .35, d - .54, '#67635f', 'metal');
+    box(end - 6, 1.36, front + .09, 1.39, 2.48, .24, '#453f39');
+    window(end - 2.42, 2.09, 1, 2.48, 1.47, glass(1, 1));
+    return;
+  }
   if (style === 'flats') {
     const height = floors * STOREY, top = base + height;
     const sections = span, bay = w / sections;

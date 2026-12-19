@@ -1,7 +1,7 @@
 /** Paths and forecourts between buildings. Coordinates and half widths are
  * in map cells. Each capsule blends across terrain-section gutters. */
 type Strip = [x: number, z: number, x2: number, z2: number, halfWidth: number];
-const links: Strip[] = [
+const leipalingis: Strip[] = [
   // Market wedge, church and the shopping street.
   [217.31,164.44,222.92,163.67,.51], [218.02,163.91,222.82,163.53,.61],
   [219.1,164.29,222.81,164.21,.49], [222.6,163.9,224.17,163.41,.2],
@@ -25,10 +25,32 @@ const links: Strip[] = [
   [199.31,158.58,199.31,161.66,.19], [201.88,158.57,201.91,161.16,.19],
 ];
 
+const seirijai: Strip[] = [
+  // The school fronts Algirdo. The smaller shopping street faces the church.
+  [222.93,46.94,226.98,45.55,.29], [225.3,46.28,224.14,43.45,.12],
+  [224.14,43.45,222.94,43.07,.08],
+  [227.66,47.46,228.42,46.22,.15], [232.34,46.84,231.13,47.32,.22],
+  [233.35,47.66,236.71,47.61,.21], [233.66,47.49,232.7,44.24,.15],
+  [231.27,52.92,234.49,52.33,.24], [231.79,54.44,234.7,53.79,.44],
+  [234,52.86,235.62,54.05,.42], [233.26,53.4,234.07,55.25,.25],
+  [236.37,53.71,235.06,53.62,.29], [236.06,53.85,236.82,54.63,.19],
+  [237.1,54.13,239.87,53.66,.25], [237.2,52.39,235.45,51.58,.18],
+  // Pedestrian link to the shore and smaller courts on Kęstučio.
+  [230.48,52.36,230.45,55.95,.11], [230.52,53.49,232.6,53.49,.14],
+  [244.37,49.19,245.5,50.43,.2], [245.5,50.38,245.43,53.48,.16],
+  [243.63,52.46,242.6,52.56,.19], [244.15,61.78,242.04,62.97,.24],
+  [243.5,60.43,245.12,60.44,.2], [231.08,62.84,233.45,61.5,.18],
+  [223.16,60.57,224.9,60.31,.1], [225.1,58.4,227.62,58.53,.1],
+  // Tree-lined cemetery path from Beržų to the south gate.
+  [245.5,55.91,245.5,58.53,.12], [245.5,58.53,244.43,59.52,.12],
+  [244.43,59.52,244.43,60.56,.12],
+];
+
 /** Use the parcel texture's existing channels so paths have no z-fighting,
  * no extra mesh and no extra draw call. */
-export function townPaving(pixels: Uint8Array, ox: number, oz: number, w: number, h: number, res: number) {
-  if (ox > 235 || oz > 177 || ox + w / res < 198 || oz + h / res < 151) return;
+export function townPaving(pixels: Uint8Array, ox: number, oz: number, w: number, h: number, res: number,
+  town: 'leipalingis' | 'seirijai') {
+  const links = town === 'leipalingis' ? leipalingis : seirijai;
   for (const [x, z, endX, endZ, halfWidth] of links) {
     const dx = endX - x, dz = endZ - z, len2 = dx * dx + dz * dz;
     const r = halfWidth + .18;

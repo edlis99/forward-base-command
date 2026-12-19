@@ -18,7 +18,8 @@ const RADIUS = { centre: 5.5, town: 7, village: 6, hamlet: 5 } as const; // cell
 /** Sectors of the two large towns, offset (cells) to where their buildings stand. */
 const SECTORS = {
   leipalingis: { west: [-7, 3], centre: [2, -1], east: [10, 0] },
-  seirijai: { west: [-13, -1], centre: [1, -2], east: [13, -1] },
+  // Seirijai school grounds, market and eastern street junction.
+  seirijai: { west: [-9, -7], centre: [-1, 0], east: [8, 0] },
 } as const;
 type Big = keyof typeof SECTORS;
 type ObjectiveId = SettlementId | `${Big}_${'west' | 'centre' | 'east'}`;

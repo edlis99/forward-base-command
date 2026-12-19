@@ -8,9 +8,8 @@ Output: src/game/maps/leipalingis-map.json (same format the game reads).
 What it does to the real data:
   * repairs the road network: snaps road ends onto nearby roads and drops
     isolated fragments, so roads connect;
-  * adds Seirijai as a second large town on route 180, by its lake, in the
-    north-middle (Seirijai really lies north of Leipalingis on route 180; the
-    distance is compressed to fit the map);
+  * fits the separate Seirijai OSM extract into the north of the board.
+    Its streets, ponds and residential plots share a metric projection;
   * adds a river running west-east between the two large towns, crossed by the
     roads that meet it (bridges) and by a few muddy fords on farm tracks;
   * adds rolling hills (valleys along the river and lakes) as a height map;
@@ -70,7 +69,8 @@ for p in src['places']:
 
 # ---------------- Seirijai: second large town on route 180 ----------------
 SEIRIJAI = [234.0, 54.0]
-SRX, SRY = 23.0, 16.0
+SRX, SRY = 22.0, 21.0
+seirijai = json.load(open(os.path.join(HERE, 'seirijai-osm.json'), encoding='utf-8'))
 def push_out(pts, cx, cy, rx, ry, pad=1.15):
     for p in pts:
         q = ellipse_q(p[0], p[1], cx, cy, rx * pad, ry * pad)
@@ -86,19 +86,9 @@ for a in areas:
 areas = keep_areas
 for n in [n for n, p in places.items() if ellipse_q(p[0], p[1], *SEIRIJAI, SRX, SRY) < 1.4]: del places[n]
 places['Seirijai'] = SEIRIJAI[:]
-# Town streets: a main street across route 180, a ring street and lanes to the outskirts.
-cx, cy = SEIRIJAI
-def street(name, pts, cls='residential'):
-    roads.append({'name': name, 'ref': '', 'class': cls, 'paved': True, 'points': pts})
-ring = [[cx + math.cos(a) * 15 * (1 + .08 * math.sin(3 * a)), cy + math.sin(a) * 10 * (1 + .08 * math.cos(2 * a))] for a in [i * math.pi / 12 for i in range(24)]]
-street('Seirijų žiedas', ring + [ring[0]])
-street('Seirijų gatvė', [[cx - 27, cy + 3], [cx - 15, cy + 1], [cx, cy], [cx + 15, cy - 1], [cx + 27, cy - 3]], 'tertiary')
-street('Ežero gatvė', [ring[3], [cx + 8, cy + 4], [cx, cy], [cx - 8, cy - 4], ring[15]])
-street('Turgaus gatvė', [ring[21], [cx - 4, cy - 5], [cx, cy], [cx + 4, cy + 5], ring[9]])
-for k, ang in enumerate([.6, 2.5, 3.7, 5.6]):
-    a = ring[int(ang / (2 * math.pi) * 24) % 24]
-    street(f'Seirijų skersgatvis {k + 1}', [a, [a[0] + math.cos(ang) * 7, a[1] + math.sin(ang) * 5]])
-PLAZA = [cx, cy, 3.6]
+PLAZA = [*SEIRIJAI, 1.6]
+for lake in seirijai['lakes']:
+    areas.append({'kind': 'water', 'points': lake['points'], 'holes': []})
 
 # ---------------- river between the two large towns ----------------
 ctrl = [[-4, 120], [40, 113], [87, 106], [128, 114], [172, 120], [212, 113], [256, 119], [300, 111], [344, 117], [390, 109], [444, 115]]
@@ -164,23 +154,76 @@ for i, c in enumerate(comp): size[c] += length(roads[i])
 main = size.most_common(1)[0][0]
 def at_edge(r): return any(p[0] <= 1 or p[1] <= 1 or p[0] >= W - 1 or p[1] >= H - 1 for p in r['points'])
 roads = [r for i, r in enumerate(roads) if comp[i] == main or (size[comp[i]] > 40 and at_edge(r))]
-# Connect Seirijai's main street ends onto the network.
-def nearest_on_network(p, exclude_prefix):
-    best = None
-    for r in roads:
-        if r['name'].startswith(exclude_prefix): continue
-        pts = r['points']
-        for j in range(1, len(pts)):
-            d, q = seg_point_dist(p, pts[j - 1], pts[j])
-            if best is None or d < best[0]: best = (d, q)
-    return best
-for r in roads:
-    if r['name'] == 'Seirijų gatvė':
-        for end in (0, -1):
-            d, q = nearest_on_network(r['points'][end], 'Seirij')
-            if d < 30:
-                if end == 0: r['points'].insert(0, q)
-                else: r['points'].append(q)
+# Splice the measured street network after rural road repair. The rural
+# four-cell snapping radius would weld adjacent urban streets to each other.
+def insert_seirijai():
+    def close(p, x, y): return math.dist(p, [x, y]) < .2
+    def connect(p, r):
+        d, q, j = min((*seg_point_dist(p, a, b), j) for j, (a, b) in enumerate(zip(r['points'],r['points'][1:]),1))
+        for end in r['points'][j-1:j+1]:
+            if math.dist(end, q) < .32: return end
+        r['points'].insert(j, q)
+        return q
+    def street(name, ref=None):
+        return next(r for r in seirijai['roads'] if r['name']==name and (ref is None or r['ref']==ref))
+    def regional(x, y):
+        return min(roads, key=lambda r:min(math.dist(p,[x,y]) for p in r['points']))
+
+    # Crop the previous straight-through 180 and the field tracks occupying
+    # the new town. Keep the rest of each approach intact outside the insert.
+    roads[:] = [r for r in roads if not (r['class']=='track' and
+        any(close(p,212.34,43.94) or close(p,230.97,68.60) for p in r['points']))]
+    south = regional(229.66,75.08)
+    assert south['ref']=='180'
+    south['points'] = south['points'][:2]
+    north = next(r for r in roads if r['ref']=='180' and close(r['points'][0],238.72,30.72))
+    north.update(name='Kaštonų g.', ref='', **{'class':'unclassified'})
+    north['points'][0] = [236.08,30.72]
+    chestnut = street('Kaštonų g.')
+    chestnut['points'] = [north['points'][0]] + chestnut['points'][3:]
+    path = regional(234.44,34.59)
+    path['points'][0] = connect(path['points'][0], chestnut)
+    met = street('Metelių g.', '181')
+    met['points'] = met['points'][:6] + [connect(met['points'][6], path)]
+
+    across = street('Algirdo g.')
+    across['points'].insert(0, connect([204.5,51.57], regional(204.6,51.5)))
+    across['points'] += [[246.7,28.3], [244.9,24.4], connect([242.8,20.5], regional(242.8,20.5))]
+    # A single node at each sub-cell splitter. Preserve the approach angles.
+    west, east = [r for r in seirijai['roads'] if r['ref']=='180']
+    west['points'].insert(0, connect([212.8,48.5], across))
+    ring = [224.67,71.96]
+    west['points'].append(ring)
+    east['points'] = [ring, east['points'][1], south['points'][-1]]
+    street('A. Žmuidzinavičiaus g.')['points'].insert(0, ring)
+    farm = regional(212.1,74.0)
+    farm['points'] = farm['points'][:3]
+    fields = street('Laukų g.')
+    fields['points'] = [connect([196.67,80.53], regional(196.67,80.53)),farm['points'][-1]] + fields['points'] + [ring]
+    roads.append(dict(name='Kalnų g.', ref='', paved=False, points=[
+        connect([200,70.5], regional(203,61.6)),[209,68.3],[218,67.1],street('Kalnų g.')['points'][0]],
+        **{'class':'track'}))
+    # The north street is tied to the existing district road. Keep out of the
+    # lake at the eastern seam. The side lane to the lakeshore ends at a farm.
+    east_track = regional(254.6,45.4)
+    dzukai = street('Dzūkų g.')
+    dzukai['points'] = dzukai['points'][1:]
+    east_track['points'] = east_track['points'][:-3] + [[248.4,43.7], dzukai['points'][0]]
+    shore = regional(263.6,52.5)
+    tracks = {r['way']:r for r in seirijai['roads'] if r['class']=='track'}
+    birch = tracks[687519894]
+    birch['points'] = [p for p in birch['points'] if p[0] < 252.6]
+    shore['points'] = [birch['points'][-1], [254.9,53.35]] + shore['points']
+    linden = street('Liepų g.')
+    linden['points'].append(tracks[687519895]['points'][-1])
+    for r in seirijai['roads']:
+        if not r['name']:
+            r['name'] = 'Farm track' if r['class']=='track' else 'Local road'
+    # Southern continuation of Vytauto joins the compressed Leipalingis road.
+    street('Vytauto g.')['points'] += [[236.8,79.8], [232.5,82.4], connect([228.6,83], south)]
+    roads.extend(seirijai['roads'])
+
+insert_seirijai()
 
 # ---------------- fords where farm tracks meet the river ----------------
 fords = []
@@ -262,37 +305,8 @@ for n in SETTLEMENTS:
         roads.append({'name': f'{n} kelias', 'ref': '', 'class': 'unclassified', 'paved': True,
                       'points': [[px, py], [(px + best[1][0]) / 2 + 2, (py + best[1][1]) / 2 - 2], best[1]]})
 
-# ---------------- Seirijai buildings ----------------
-def near_road(x, y, d):
-    for r in roads:
-        p = r['points']
-        if min(abs(q[0] - x) for q in p) > 40: continue
-        for j in range(1, len(p)):
-            if seg_point_dist([x, y], p[j - 1], p[j])[0] < d: return True
-    return False
-seirijai_b = []
-for r in roads:
-    if not r['name'].startswith('Seirij') and r['ref'] != '180': continue
-    p = r['points']
-    for j in range(1, len(p)):
-        a, b = p[j - 1], p[j]; d = math.hypot(b[0] - a[0], b[1] - a[1])
-        if d == 0: continue
-        ux, uy = (b[0] - a[0]) / d, (b[1] - a[1]) / d
-        for k in range(int(d / 1.5) + 1):
-            mx, my = a[0] + ux * k * 1.5, a[1] + uy * k * 1.5
-            for side in (-1, 1):
-                x, y = mx - uy * 1.8 * side, my + ux * 1.8 * side
-                if ellipse_q(x, y, cx, cy, SRX, SRY) > 1 or math.hypot(x - cx, y - cy) < PLAZA[2]: continue
-                seirijai_b.append([x, y, math.atan2(uy, ux)])
-for gy in range(int(cy - SRY), int(cy + SRY) + 1, 3):
-    for gx in range(int(cx - SRX), int(cx + SRX) + 1, 3):
-        if ellipse_q(gx, gy, cx, cy, SRX * .9, SRY * .9) < 1 and math.hypot(gx - cx, gy - cy) > PLAZA[2] and h(gx, gy, 3) < .55:
-            seirijai_b.append([gx + .5, gy + .5, round(h(gx, gy) * 4) * math.pi / 2])
-seen = set(); 
-for b in seirijai_b:
-    k = (round(b[0]), round(b[1]))
-    if k in seen or near_road(b[0], b[1], 1.0): continue
-    seen.add(k); buildings.append(b)
+# Representative, size-ranked real plots. Collision cells are assigned at load.
+buildings.extend(seirijai['buildings'])
 
 # ---------------- thin rural farmsteads (clusters survive together) ----------------
 kept = []
@@ -369,7 +383,9 @@ heights = [round(height_at(i * HS, j * HS) * 20) for j in range(HY) for i in ran
 west, south, east, north = src['bounds']
 def srcp(p): return [round(p[0] / S, 3), round(p[1] / S, 3)]
 out = {
-    'source': 'Leipalingis area from OpenStreetMap contributors (ODbL), repaired and adapted for play: roads connected, Seirijai added on route 180 (distance compressed), river, hills, hedgerows and crop strips designed.',
+    'source': 'Leipalingis and Seirijai © OpenStreetMap contributors (ODbL). Local streets and building positions compressed for play. Regional links, river, hills and hedgerows adapted.',
+    'seirijaiSource': {k:seirijai[k] for k in ('date','origin','metresPerCell')},
+    'seirijaiLakes': [lake['name'] for lake in seirijai['lakes']],
     'downloaded': src.get('downloaded', ''),
     'bounds': src['bounds'], 'grid': [W / S, H / S], 'style': 'designed',
     'playable': [v / S for v in PLAYABLE],
@@ -383,6 +399,8 @@ out = {
     'roads': [{'id': i + 1, 'name': r['name'], 'ref': r['ref'], 'class': r['class'], 'paved': r['paved'], 'points': [srcp(p) for p in r['points']]} for i, r in enumerate(roads)],
     'areas': [{'kind': a['kind'], 'points': [srcp(p) for p in a['points']], **({'holes': [[srcp(p) for p in ring] for ring in a['holes']]} if a.get('holes') else {})} for a in areas],
     'buildings': [[round(b[0] / S, 3), round(b[1] / S, 3), round(b[2], 3)] for b in buildings],
+    # All markers use campaign coordinates. The separate survey origin of the
+    # compressed inset is recorded in seirijaiSource above.
     'places': [{'id': i + 1, 'name': n, 'point': srcp(p), 'lat': round(north - p[1] / H * (north - south), 7), 'lon': round(west + p[0] / W * (east - west), 7)}
                for i, (n, p) in enumerate(places.items())],
 }

@@ -2,6 +2,7 @@ import { townPaving } from './townPaving';
 import { METRE, crossHouse, patioPlan } from './villagePlans';
 import type { TerrainCell } from '../game/types';
 import { SETTLEMENTS } from '../game/maps/settlements';
+import { SCHOOL_PITCH } from '../game/maps/townPlan';
 import { hash2 } from './terrainHeight';
 
 type Pair = [number, number];
@@ -61,8 +62,11 @@ export function parcelMask(terrain: TerrainCell[][] | undefined, drives: Drivewa
       pixels[i + 1] = Math.max(pixels[i + 1], intensity * clamp((.97 - d) * 1.86));
     });
   }
-  const local = towns.get('leipalingis')!;
-  if (terrain[local.y]?.some(c => c.estate && c.settlementId === local.id)) townPaving(pixels, ox, oz, w, h, res);
+  for (const id of ['leipalingis', 'seirijai'] as const) {
+    const t = towns.get(id)!;
+    if (ox > t.x + t.rx || oz > t.y + t.ry || ox + w / res < t.x - t.rx || oz + h / res < t.y - t.ry) continue;
+    if (terrain[t.y]?.some(c => c.settlementId === id)) townPaving(pixels, ox, oz, w, h, res, id);
+  }
   for (let z = Math.max(0, oz - 4); z < Math.min(terrain.length, oz + h / res + 4); z++) {
     for (let x = Math.max(0, ox - 4); x < Math.min(terrain[z].length, ox + w / res + 4); x++) {
       const c = terrain[z][x];
@@ -77,13 +81,37 @@ export function parcelMask(terrain: TerrainCell[][] | undefined, drives: Drivewa
       }
       if (c.publicSpace) {
         const space = c.publicSpace;
+        const cos = Math.cos(c.propAngle ?? 0), sin = Math.sin(c.propAngle ?? 0);
+        if (space === 'pitch') {
+          if (x !== SCHOOL_PITCH.x || z !== SCHOOL_PITCH.z) continue;
+          stamp(x + .5, z + .5, 1.7, (i, dx, dz) => {
+            const u = Math.abs(dx * cos + dz * sin), v = Math.abs(dz * cos - dx * sin);
+            const margin = Math.min(SCHOOL_PITCH.length * METRE / 2 - u, SCHOOL_PITCH.width * METRE / 2 - v);
+            if (margin < -.21) return;
+            pixels[i + 1] = 255;
+            pixels[i + 2] = 184 + 20 * (Math.floor(u * 5) % 2);
+            pixels[i + 3] = 155 * clamp(1 - Math.abs(margin + .14) * 11);
+          });
+          continue;
+        }
+        const rural = space === 'well' || space === 'shelter';
         // A connected surface across neighbouring lots. The path cross
         // through a lawn reaches the next pavement even over a section seam.
         stamp(x + .5, z + .5, .82, (i, dx, dz) => {
           const u = Math.abs(dx), v = Math.abs(dz);
           const edge = clamp((.69 - Math.max(u, v)) * 6);
           const path = clamp((.135 - Math.min(u, v)) * 14);
-          const green = space === 'green' || space === 'court' || space === 'play';
+          if (rural) {
+            const side = Math.abs(dx * cos + dz * sin), along = dz * cos - dx * sin;
+            const pad = space === 'shelter'
+              ? Math.min(.25 - side, .27 - Math.abs(along - .27))
+              : .17 - Math.hypot(dx * cos + dz * sin + .2, along + .16);
+            const worn = clamp(.5 + pad * 9);
+            pixels[i + 1] = Math.max(pixels[i + 1], 159 * edge);
+            pixels[i + 3] = Math.max(pixels[i + 3], worn * 202, path * edge * 105);
+            return;
+          }
+          const green = space === 'green' || space === 'court' || space === 'play' || space === 'cemetery';
           const parking = space === 'parking';
           const intensity = green ? path * 223 : parking ? 197 : space === 'market' ? 234 : 250;
           const shade = green ? 187 : parking ? 138 : space === 'walk' ? 215 : 233;
@@ -117,7 +145,7 @@ export function parcelMask(terrain: TerrainCell[][] | undefined, drives: Drivewa
       const urban = towns.get(c.settlementId ?? '')?.size === 'centre';
       const cross = crossHouse(c, x, z);
       const patio = patioPlan(c, x, z);
-      const improved = c.settlementId === 'leipalingis';
+      const improved = !!c.settlementId;
       stamp(lot.x, lot.z, 1.82, (i, dx, dz) => {
         const u = Math.abs(dx * a + dz * b), v = -dx * b + dz * a;
         const edge = Math.min(lot.halfWidth - u, lot.back + v, (yard ? .47 : lot.front) - v);

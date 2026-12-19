@@ -33,6 +33,12 @@ The local model scale is 16 metres per cell. A standing soldier measures about 1
 
 Ground observers can detect a tank or APC behind a single building within 45% of their usual spotting range. Detection builds more slowly there. A second building, a wall or a ridge still masks the contact. Firing requires a clear line of sight. Infantry behind buildings retain their previous concealment.
 
+## Seirijai and the villages
+
+Seirijai follows the street and lake plan of a separate OpenStreetMap extract. The school and sports ground sit on opposite sides of Algirdo. Vytauto passes the church and market, with three small lakes to the west. The southern roundabout connects the western bypass to the regional roads. Inspect the school grounds at (225, 47) and the market at (233, 54) to see the two central objectives used in different matches.
+
+The other 18 villages follow their regional roads, with village-specific combinations of forecourts, trees, bus shelters, wells and gardens. A repair yard in Stračiūnai, the school in Barčiai and orchards in Varnėnai give players different reference points. These are design choices for the game. Building types, individual plots and amenities are approximate.
+
 ## Tactical troop control
 
 Selection uses a consistent screen-space anchor for friendly map badges, hover and drag selection. Shift-click toggles a unit; Shift-drag adds; Ctrl-drag removes. Double-click selects visible units of the same type. Ctrl+A selects all living, dismounted friendly units; Escape clears selection. The bottom roster retains the original selection while type filters and +/− controls choose a subset. Click a roster card to isolate a unit, Shift-click to toggle it, or double-click to focus the camera. Reinforcements remain available in the panel's menu.

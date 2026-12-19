@@ -17,12 +17,12 @@ function centre(name: string) {
 }
 const R: Record<SettlementSize, [number, number]> = { centre: [11, 9], town: [7.5, 5.5], village: [6, 4.5], hamlet: [4, 3.5] };
 const town = (id: SettlementId, name: string, size: SettlementSize, landmark: Settlement['landmark'], character: string, wall: string, roof: string): Settlement =>
-  ({ id, name, ...centre(name), rx: id === 'leipalingis' ? 13 : R[size][0], ry: id === 'leipalingis' ? 10.5 : R[size][1], size, landmark, character, wall, roof });
+  ({ id, name, ...centre(name), rx: id === 'leipalingis' ? 13 : R[size][0], ry: size === 'centre' ? 10.5 : R[size][1], size, landmark, character, wall, roof });
 // Real places of the Leipalingis area (positions from the map data). Two large
 // towns anchor the middle: Leipalingis and Seirijai (added on route 180).
 const definitions: Settlement[] = [
   town('leipalingis', 'Leipalingis', 'centre', 'church', 'Town · church square · brick centre, wooden outskirts', '#c9c4af', '#786653'),
-  town('seirijai', 'Seirijai', 'centre', 'church', 'Lakeside town on route 180 · market square · ring street', '#d2c8b0', '#8a4f3c'),
+  town('seirijai', 'Seirijai', 'centre', 'church', 'Vytauto street · church square · lakeside gardens', '#d2c8b0', '#8a4f3c'),
   town('straciunai', 'Stračiūnai', 'town', 'workshop', 'Street village · depot yards', '#cbc3a0', '#6f7772'),
   town('jovaisiai', 'Jovaišiai', 'town', 'civic', 'Village on route 180 · courtyards', '#bcaf94', '#8f5340'),
   town('varnenai', 'Varnėnai', 'town', 'barn', 'Farm village · barns and orchards', '#b3a98f', '#7d5844'),

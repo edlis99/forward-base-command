@@ -4,7 +4,7 @@ export { PLAYABLE_CELLS, MAIN_CELLS };
 const WATER_BELOW_SHORE = .06;
 import { TerrainCell, TerrainType } from '../types';
 import { CELL_SIZE, MAP_COLS, MAP_ROWS } from '../constants';
-import { planLeipalingisCentre } from './townPlan';
+import { orchardShare, planSettlements } from './townPlan';
 import { SETTLEMENTS, settlementAt } from './settlements';
 
 type Point = number[];
@@ -104,9 +104,9 @@ function roundCorners(points: Point[], radius: number, junctions: Point[]): Poin
 // Local streets inside the designed Leipalingis plan. Endpoints lie on
 // existing streets. Keep them in the same graph as roads used by units.
 if (snapshot.designed) RAW_ROADS.push(
-  { id: 772, class: 'residential', name: 'West lane', ref: '', paved: true, width: .49,
+  { id: snapshot.roads.length + 1, class: 'residential', name: 'West lane', ref: '', paved: true, width: .49,
     points: [[198.682, 162.648], [198.8, 156.8], [203.25, 156.8], [203.15, 160.7], [204.314, 168.042]] },
-  { id: 773, class: 'residential', name: 'South lane', ref: '', paved: true, width: .49,
+  { id: snapshot.roads.length + 2, class: 'residential', name: 'South lane', ref: '', paved: true, width: .49,
     points: [[222.2565, 171], [231.7, 171], [232.4, 171.5], [232.4, 174.843]] },
 );
 
@@ -566,9 +566,9 @@ function place(name: string) {
   const p = snapshot.places.find(p => p.name === name)!;
   return { x: Math.round(p.point[0]), y: Math.round(p.point[1]) };
 }
-// Seirijai itself is outside this local crop. The fifth staging position is
-// explicitly the northern 180 approach, not a fictional placement of the town.
-const northRoad = LEIPALINGIS_ROADS.filter(r => r.ref === '180').flatMap(r => r.points)
+// The fifth staging area stays on the northern approach, outside the
+// inserted town. Route 180 skirts the west side and heads south.
+const northRoad = LEIPALINGIS_ROADS.filter(r => r.name === 'Kaštonų g.').flatMap(r => r.points)
   .filter(p => p[1] >= 4 * GEOGRAPHIC_SCALE && p[1] < 16 * GEOGRAPHIC_SCALE).sort((a, b) => a[1] - b[1])[0];
 export const LEIPALINGIS_ANCHORS = {
   leipalingis: place('Leipalingis'), jovaisiai: place('Jovaišiai'),
@@ -767,11 +767,11 @@ export function buildLeipalingis(grid: TerrainCell[][], rand: () => number, set:
     // and brick civic buildings. Apartment blocks belong only in town cores.
     if (town.id === 'leipalingis') return q < .56 && r < .67 ? 'brick' : r < .055 ? 'workshop'
       : r < .13 ? 'barn' : 'house';
-    if (town.size === 'centre') return q < .18 && r < .18 ? 'block'
-      : q < .58 && r < .57 ? 'brick' : r < .055 ? 'workshop'
-      : r < .13 ? 'barn' : 'house';
-    if (town.size === 'town') return q < .23 && r < .12 ? 'brick'
+    if (town.id === 'seirijai') return q < .59 && r < .57 ? 'brick'
+      : r < .05 ? 'workshop' : r < .14 ? 'barn' : 'house';
+    if (town.size === 'town') return q < .46 && r < .33 ? 'brick'
       : r < .09 ? 'workshop' : r < .24 ? 'barn' : 'house';
+    if (q < .42 && r > .7 && town.size === 'village') return 'brick';
     return r < .21 ? 'barn' : r < .25 ? 'workshop' : 'house';
   };
   const deterministic = (x: number, y: number) => Math.abs(Math.sin(x * 71.17 + y * 31.63) * 43758.5) % 1;
@@ -782,7 +782,7 @@ export function buildLeipalingis(grid: TerrainCell[][], rand: () => number, set:
     return { r, x0: Math.min(...xs) - 3, x1: Math.max(...xs) + 3, y0: Math.min(...ys) - 3, y1: Math.max(...ys) + 3 };
   });
   const frontage = (px: number, py: number) => {
-    let best = 3, street: { angle: number; verge: number } | null = null;
+    let best = 3, street: { angle: number; verge: number; paved: boolean } | null = null;
     for (const { r, x0, x1, y0, y1 } of roadBoxes) {
       if (px < x0 || px > x1 || py < y0 || py > y1) continue;
       for (let i = 1; i < r.points.length; i++) {
@@ -793,15 +793,21 @@ export function buildLeipalingis(grid: TerrainCell[][], rand: () => number, set:
         if (d >= best) continue;
         best = d;
         const turn = (ax - px) * -vy + (ay - py) * vx < 0 ? Math.PI : 0;
-        street = { angle: Math.atan2(vy, vx) + turn, verge: d - r.width / 2 };
+        street = { angle: Math.atan2(vy, vx) + turn, verge: d - r.width / 2, paved: r.paved };
       }
     }
     return street;
   };
-  if (designed) planLeipalingisCentre(grid, set, frontage, count, onSquare);
+  if (designed) planSettlements(grid, set, frontage, count, onSquare);
   /** Big-town core (centre settlements only), where houses may share walls and fill back lots. */
-  const inCore = (town: ReturnType<typeof settlementAt>, x: number, y: number) =>
-    town?.size === 'centre' && ((x + .5 - town.x) / town.rx) ** 2 + ((y + .5 - town.y) / town.ry) ** 2 < .38;
+  const inCore = (town: ReturnType<typeof settlementAt>, x: number, y: number) => {
+    if (town?.size !== 'centre') return false;
+    const dx = x + .5 - town.x, dy = y + .5 - town.y;
+    // The Seirijai street grid extends along Vytauto and Kęstučio.
+    // Leave the eastern farm track and the western bypass sparsely built.
+    if (town.id === 'seirijai') return (dx / 14) ** 2 + (dy / 16) ** 2 < 1;
+    return (dx / town.rx) ** 2 + (dy / town.ry) ** 2 < .38;
+  };
   /** `back`: a barn behind its farmhouse or a core back-lot building, not street frontage. */
   const building = (x: number, y: number, angle: number, offset?: [number, number], back = false) => {
     const town = settlementAt(x + .5, y + .5);
@@ -821,13 +827,14 @@ export function buildLeipalingis(grid: TerrainCell[][], rand: () => number, set:
       const ring = [-1, 0, 1].flatMap(dy => [-1, 0, 1].map(dx => [dx, dy])).filter(([dx, dy]) => dx || dy);
       // No houses on the shore: a cell of bank between any building and water.
       if (ring.some(([dx, dy]) => at(dx, dy)?.type === 'water')) return false;
-      // Spacing: villages and farms keep a garden cell between houses; towns
-      // may touch only at the corners; only big-town centres are built solid.
+      // Short groups along the busiest village streets. Keep gardens
+      // between detached homes elsewhere and leave farmsteads isolated.
       const solid = inCore(town, x, y);
-      // Outside the big-town cores every house keeps a garden on each side:
-      // side-by-side cells made solid strips and clumps. Lone farmsteads keep
-      // a free cell round them so a farm reads as one yard.
-      if (!solid && town && [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dy]) => at(dx, dy)?.type === 'urban')) return false;
+      const shortRow = !back && town?.size === 'town' &&
+        Math.hypot(x + .5 - town.x, y + .5 - town.y) < 5.2 &&
+        deterministic(x + 76, y + 23) > .42 &&
+        ring.filter(([dx,dy]) => at(dx,dy)?.type === 'urban').length <= 1;
+      if (!solid && !shortRow && town && [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dy]) => at(dx, dy)?.type === 'urban')) return false;
       // Back-lot houses outside the cores stand clear on all sides: diagonal
       // neighbours leave gaps a vehicle cannot pass and wall off pockets.
       if (!solid && town && back && ring.some(([dx, dy]) => at(dx, dy)?.type === 'urban')) return false;
@@ -837,7 +844,8 @@ export function buildLeipalingis(grid: TerrainCell[][], rand: () => number, set:
     set(grid, x, y, 'urban');
     const c = grid[y][x]; c.settlementId = town?.id;
     const street = designed && !back ? frontage(x + .5, y + .5) : null;
-    const inRow = inCore(town, x, y);
+    const inRow = inCore(town, x, y) || (town?.size === 'town' &&
+      Math.hypot(x + .5 - town.x, y + .5 - town.y) < 5.2);
     const jitter = deterministic(x + 2, y + 7) - .5;
     c.propAngle = street ? street.angle + jitter * (inRow ? .028 : .097)
       : designed && back ? frontage(x + .5, y + .5)?.angle ?? angle : angle;
@@ -845,14 +853,13 @@ export function buildLeipalingis(grid: TerrainCell[][], rand: () => number, set:
       // Compact street wall in the centres, longer front gardens further out.
       // Keep every house in its own collision cell, with extra clearance for
       // adjoining buildings. The offset is shared by smoke, trees and paths.
-      const local = town?.id === 'leipalingis';
-      const buildingLine = (local ? (inRow ? .66 : .86) : inRow ? .79 : town ? .97 : 1.24) + jitter * (inRow ? .08 : .39);
-      const shiftLimit = inRow ? (local ? .11 : .07) : .21;
+      const buildingLine = (inRow ? .66 : town ? .86 : 1.24) + jitter * (inRow ? .08 : .39);
+      const shiftLimit = inRow ? .11 : .21;
       const shift = Math.max(-shiftLimit, Math.min(shiftLimit, street.verge - buildingLine));
       const along = (deterministic(x + 93, y + 13) - .5) * (inRow ? .065 : .20);
       const sin = Math.sin(c.propAngle), cos = Math.cos(c.propAngle);
       c.buildingOffset = [along * cos - shift * sin, along * sin + shift * cos];
-    } else if (designed && back && inRow && town?.id === 'leipalingis') {
+    } else if (designed && back && inRow) {
       // On back-to-back plots bias the houses towards their own frontages,
       // leaving room for the roof overhangs behind them.
       c.buildingOffset = [-.055 * Math.sin(c.propAngle), .055 * Math.cos(c.propAngle)];
@@ -865,10 +872,17 @@ export function buildLeipalingis(grid: TerrainCell[][], rand: () => number, set:
     // Yard details are added after all buildings, so props cannot erase frontage.
     return true;
   };
+  const seirijaiLots = new Set<number>();
   for (const [bx, by, angle] of snapshot.buildings) {
     let x = Math.floor(bx), y = Math.floor(by);
     if (!grid[y]?.[x]) continue;
     const town = settlementAt(bx, by);
+    if (town?.id === 'seirijai') {
+      // Preserve the OSM plot clusters even if the nearest cell was reserved
+      // for a road, a public building or its forecourt.
+      for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++)
+        seirijaiLots.add((y + dz) * MAP_COLS + x + dx);
+    }
     // The OSM import thinned its rural buildings; the designed map places farmsteads on purpose.
     if (!town && !designed && deterministic(bx, by) > .055) continue;
     if (!free(x, y)) {
@@ -889,16 +903,17 @@ export function buildLeipalingis(grid: TerrainCell[][], rand: () => number, set:
   // Representative frontage fills coarse-grid omissions beside real roads.
   // These are stylised buildings, not a claim about exact real-world footprints.
   for (const town of SETTLEMENTS) {
+    const mappedLot = (x: number, y: number) => town.id !== 'seirijai' || seirijaiLots.has(y * MAP_COLS + x);
     for (let y = Math.floor(town.y - town.ry); y <= town.y + town.ry; y++) {
       for (let x = Math.floor(town.x - town.rx); x <= town.x + town.rx; x++) {
-        if (settlementAt(x + .5, y + .5)?.id !== town.id || !free(x, y)) continue;
+        if (!mappedLot(x, y) || settlementAt(x + .5, y + .5)?.id !== town.id || !free(x, y)) continue;
         if ((count[town.id] ?? 0) >= (town.id === 'leipalingis' ? 265 : town.size === 'centre' ? 180 : town.size === 'hamlet' ? 30 : town.size === 'town' ? 85 : 60)) continue;
         // Village back lanes (gravel) get frontage too, not only the paved road.
         const isStreet = (c?: TerrainCell) => c?.type === 'road' || (designed && c?.type === 'gravel');
         const nearStreet = [-2, -1, 1, 2].some(d => isStreet(grid[y]?.[x + d]) || isStreet(grid[y + d]?.[x]));
         // Roadside houses in small villages are spaced by garden plots and
         // fenced yards; only the two town cores have continuous frontage.
-        const density = town.id === 'leipalingis' ? .16 : town.size === 'centre' ? .30 : town.size === 'town' ? .12 : town.size === 'village' ? .25 : .30;
+        const density = town.id === 'leipalingis' ? .16 : town.size === 'centre' ? .30 : town.size === 'town' ? .24 : town.size === 'village' ? .36 : .42;
         if (nearStreet && deterministic(x, y) > density) building(x, y,
           designed ? (deterministic(x + 5, y) - .5) * .14 : 0,
           designed ? [(deterministic(x, y + 8) - .5) * .28, (deterministic(x + 8, y) - .5) * .28] : undefined);
@@ -911,7 +926,7 @@ export function buildLeipalingis(grid: TerrainCell[][], rand: () => number, set:
       const target = town.id === 'leipalingis' ? 290 : town.size === 'centre' ? 240 : 60;
       for (let y = Math.floor(town.y - town.ry); y <= town.y + town.ry; y++) for (let x = Math.floor(town.x - town.rx); x <= town.x + town.rx; x++) {
         if ((count[town.id] ?? 0) >= target) break;
-        if (settlementAt(x + .5, y + .5)?.id !== town.id || !free(x, y)) continue;
+        if (!mappedLot(x, y) || settlementAt(x + .5, y + .5)?.id !== town.id || !free(x, y)) continue;
         const lot = inCore(town, x, y) ? x % 3 !== 0 : town.size === 'town';
         if (lot && deterministic(x + 3, y + 9) > (town.size === 'town' ? .15 : .3)) building(x, y, (deterministic(x, y) - .5) * .3,
           [(deterministic(x, y + 4) - .5) * .2, (deterministic(x + 4, y) - .5) * .2], true);
@@ -919,7 +934,7 @@ export function buildLeipalingis(grid: TerrainCell[][], rand: () => number, set:
     }
     const candidates = grid.flat().filter(c => c.type === 'urban' && !c.estate && c.settlementId === town.id)
       .sort((a, b) => Math.hypot(a.x / CELL_SIZE - town.x, a.y / CELL_SIZE - town.y) - Math.hypot(b.x / CELL_SIZE - town.x, b.y / CELL_SIZE - town.y));
-    if (candidates[0]) candidates[0].buildingKind = town.landmark;
+    if (candidates[0] && town.id !== 'seirijai') candidates[0].buildingKind = town.landmark;
   }
 
   // Farmsteads: one modest granary or barn BEHIND selected timber houses,
@@ -979,12 +994,12 @@ export function buildLeipalingis(grid: TerrainCell[][], rand: () => number, set:
       set(grid, xx, yy, 'open');
       const yard = grid[yy][xx];
       yard.yard = house.buildingKind === 'workshop' || house.buildingKind === 'barn' ? 'courtyard'
-        : deterministic(xx, yy) > .7 ? 'orchard' : 'garden';
+        : deterministic(xx, yy) > 1 - orchardShare(house.settlementId) ? 'orchard' : 'garden';
       yard.settlementId = house.settlementId;
       // Keep the open side of a garden towards its own house, including side lots.
-      yard.propAngle = house.settlementId === 'leipalingis' ? Math.atan2(dx, -dy) : house.propAngle;
+      yard.propAngle = Math.atan2(dx, -dy);
       yard.concealment = yard.yard === 'orchard' ? .18 : .08;
-      const urbanPlot = house.settlementId === 'leipalingis' && inCore(settlementAt(x + .5, y + .5), x, y);
+      const urbanPlot = inCore(settlementAt(x + .5, y + .5), x, y);
       if (!urbanPlot && deterministic(x + 2, y) > .45) {
         placeProp(xx + dx, yy + dy, house.buildingKind === 'barn' ? 'hay' : 'stone_wall', house.propAngle ?? 0);
       }
@@ -992,6 +1007,13 @@ export function buildLeipalingis(grid: TerrainCell[][], rand: () => number, set:
     }
   }
 
+  // Keep the timber stacks on either side of the northern approach to
+  // Leipalingis fixed. Rerolling these after a village edit changes the
+  // turn off the bridge onto the farm lane for the entire convoy.
+  if (designed) {
+    placeProp(224, 124, 'logs', .84);
+    placeProp(231, 130, 'logs', 2.56);
+  }
   // Forest edges, field boundaries and road pull-offs supply intermediate
   // fighting positions, with gaps for flanking and machinery.
   for (let y = 3; y < MAP_ROWS - 3; y++) for (let x = 3; x < MAP_COLS - 3; x++) {

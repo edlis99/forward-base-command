@@ -3,6 +3,7 @@ import { CELL_SIZE } from '../game/constants';
 import { isVisibleTo, SCREENED_VEHICLE_RANGE, updateAwareness } from '../game/awareness';
 import { createInitialState } from '../game/engine';
 import { SETTLEMENTS } from '../game/maps/settlements';
+import { villagePlans } from '../game/maps/townPlan';
 import { leipalingisMission } from '../game/missions';
 import { generateTerrain, hasLineOfSight, isWorldFootprintPassable, losInfo, setTerrain } from '../game/terrain';
 import { createUnit, updateCombat } from '../game/units';
@@ -18,12 +19,14 @@ const cells = board.flat();
 const sites = [...new Set(cells.flatMap(c => c.estate ? [c.estate] : []))];
 const centre = (n: number) => (n + .5) * CELL_SIZE;
 
-describe('Leipalingis street plan', () => {
-  it('reserves one contiguous footprint per facade and leaves the other settlements alone', () => {
-    const town = SETTLEMENTS.find(s => s.id === 'leipalingis')!;
-    expect(sites.filter(site => site.style === 'flats')).toHaveLength(13);
+describe('Regional street plans', () => {
+  it('reserves one contiguous footprint per facade in a single settlement', () => {
+    const flats = (id: string) => sites.filter(s => s.style === 'flats' && board[s.z][s.x].settlementId === id);
+    expect(flats('leipalingis')).toHaveLength(13);
+    expect(flats('seirijai')).toHaveLength(3);
+    expect(flats('seirijai').every(s => s.floors === 3)).toBe(true);
     const reserved = cells.filter(c => c.estate);
-    expect(reserved.every(c => c.settlementId === town.id && c.type === 'urban' &&
+    expect(reserved.every(c => c.settlementId && c.settlementId === board[c.estate!.z][c.estate!.x].settlementId && c.type === 'urban' &&
       c.blocksLOS && c.vehicleImpassable && !c.roadName && !c.yard && !c.publicSpace)).toBe(true);
     for (const site of sites) {
       expect(reserved.filter(c => c.estate === site)).toHaveLength(site.span);
@@ -38,14 +41,43 @@ describe('Leipalingis street plan', () => {
     }
     const publicLand = cells.filter(c => c.publicSpace);
     expect(publicLand.every(c => !c.blocksMovement && !c.vehicleImpassable && !c.estate &&
-      c.settlementId === town.id && grassOf(c).cover === 0)).toBe(true);
-    expect(new Set(publicLand.map(c => c.publicSpace)).size).toBe(7);
+      c.settlementId && grassOf(c).cover === 0)).toBe(true);
+    expect(new Set(publicLand.filter(c => c.settlementId === 'leipalingis').map(c => c.publicSpace)).size).toBe(7);
+    expect(new Set(publicLand.map(c => c.publicSpace)).size).toBe(11);
+  });
+
+  it('keeps the church east of Vytauto, the school to the northwest and all three Seirijai lakes', () => {
+    expect(board[53][235].roadName).toBe('Vytauto g.');
+    expect(board[53][236].estate?.style).toBe('church');
+    expect(board[54][233].publicSpace).toBe('market');
+    expect(board[45][224].estate?.style).toBe('school');
+    expect(board[47][225].publicSpace).toBe('play');
+    expect(board[42][222].publicSpace).toBe('pitch');
+    expect(board[58][246].publicSpace).toBe('cemetery');
+    for (const z of [53,58,68]) expect(board[z][229].type).toBe('water');
+    for (const z of [55,62]) expect(board[z][229].type).not.toBe('water');
+    for (const [x,z] of [[225,47],[233,54]]) {
+      expect(isWorldFootprintPassable(board, centre(x), centre(z), true)).toBe(true);
+    }
+  });
+
+  it('gives each of the 18 villages roadside amenities and private plots', () => {
+    const villages = SETTLEMENTS.filter(s => s.size !== 'centre');
+    expect(villages).toHaveLength(18);
+    for (const { id } of villages) {
+      if (id === 'leipalingis' || id === 'seirijai') throw new Error('Unexpected village');
+      const plots = cells.filter(c => c.settlementId === id);
+      expect(plots.some(c => c.yard), id).toBe(true);
+      const plan = villagePlans[id];
+      expect(plots.flatMap(c => c.publicSpace ? [c.publicSpace] : []).sort(), id)
+        .toEqual([...plan.places, ...(plan.stop ? ['shelter'] : [])].sort());
+    }
   });
 
   it('links each private yard to a distinct nearby home and retains a mix of gardens', () => {
     const homes = new Set(), gardens = new Set();
     for (const c of cells) {
-      if (!c.yard || c.settlementId !== 'leipalingis') continue;
+      if (!c.yard || !c.settlementId) continue;
       const x = c.x / CELL_SIZE, z = c.y / CELL_SIZE;
       const a = c.propAngle ?? 0;
       const home = board[z + Math.round(Math.cos(a))][x - Math.round(Math.sin(a))];

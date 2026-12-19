@@ -284,7 +284,7 @@ export function RuralBuildingsAndProps({ terrain, section }: { terrain: TerrainC
       if (cell.estate && (x !== cell.estate.x || z !== cell.estate.z)) continue;
       const angle = cell.propAngle ?? 0, cos = Math.cos(angle), sin = Math.sin(angle);
       const town = SETTLEMENTS.find(s => s.id === cell.settlementId);
-      const townBuilding = cell.type === 'urban' && cell.settlementId === 'leipalingis';
+      const townBuilding = cell.type === 'urban' && !!cell.settlementId;
       const off = cell.type === 'urban' ? cell.buildingOffset : undefined;
       const cx = cell.estate?.cx ?? x + .5 + (off?.[0] ?? 0), cz = cell.estate?.cz ?? z + .5 + (off?.[1] ?? 0);
       const y = groundHeightAt(terrain, cx, cz);
@@ -441,7 +441,7 @@ export function RuralBuildingsAndProps({ terrain, section }: { terrain: TerrainC
         }
       } else if (cell.type === 'urban') {
         const kind = cell.buildingKind ?? 'house';
-        const local = cell.settlementId === 'leipalingis';
+        const local = !!cell.settlementId;
         const cross = crossHouse(cell, x, z);
         const roofColor = r3 < .25 && town?.roof ? town.roof : pick(ROOF, hash2(91 + x, z + 36));
         const roofFinish: Finish = r2 < .24 ? 'clay' : r2 < .64 ? 'slate' : 'metal';

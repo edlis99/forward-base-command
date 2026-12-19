@@ -31,8 +31,8 @@ const DEPLOYMENT_TOWNS: DeploymentTown[] = [
     advantage: 'Several approach junctions; recon the next bend before moving armour.' },
   { id: 'seirijai', name: 'Seirijų kryptis',
     pos: { x: tx(STAGING_AREAS.seirijai.x), y: ty(STAGING_AREAS.seirijai.y) },
-    approach: 'Northern map edge · route 180 from Seirijai', distanceKm: 7.1, risk: 'low',
-    terrainNote: 'Seirijai is outside this map. Your force stages on its southern approach road.',
+    approach: 'Northern approach · Kaštonų street', distanceKm: 7.1, risk: 'low',
+    terrainNote: 'Approach Seirijai from the north. Follow Vytauto street through town or use the western bypass.',
     advantage: 'Direct paved corridor; use the forest margins to avoid exposure.' },
 ];
 
@@ -165,7 +165,7 @@ const briefing = [
   '',
   'Two weeks ago a mechanised enemy company seized the town of Leipalingis and dug in. They now control the crossroads, the church square and the perimeter tree line, and hold hasty trenches on every approach. Civilian population has evacuated to the surrounding villages.',
   '',
-  'You command a detachment staging near Jovaišiai to the north, Didžiasalis to the south, Veršiai to the south-east, Stračiūnai to the north-east, or on route 180 from Seirijai at the northern map edge. The road and woodland layout is based on OpenStreetMap, compressed for play. Paved roads increase movement speed by 46% but detection builds 50% faster. Gravel shoulders and farm tracks are slower. Recon, manoeuvre, use terrain — then retake the town.',
+  'You command a detachment staging near Jovaišiai to the north, Didžiasalis to the south, Veršiai to the south-east, Stračiūnai to the north-east, or north of Seirijai on the Kaštonų approach. The road and woodland layout is based on OpenStreetMap, compressed for play. Paved roads increase movement speed by 46% but detection builds 50% faster. Gravel shoulders and farm tracks are slower. Recon, manoeuvre, use terrain — then retake the town.',
   '',
   'TERRAIN: right-click a farmhouse, timber stack, stone wall, hay bales, abandoned truck or barricade to occupy cover and hold. Each infantry unit claims a separate nearby position. Use Shift+right-click for ordinary queued movement. Home focuses your troops.',
   '',

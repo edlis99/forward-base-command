@@ -1,4 +1,4 @@
-import type { PublicSpace } from '../game/maps/townPlan';
+import { SCHOOL_PITCH, type PublicSpace } from '../game/maps/townPlan';
 import type { Put } from './streetBuildings';
 import { hash2 } from './terrainHeight';
 import type { patioPlan } from './villagePlans';
@@ -49,7 +49,80 @@ export function courtyard(space: PublicSpace, x: number, z: number, put: Put, gr
     box(u, .45, v, w, .46, d, '#52673d');
     for (const s of [-1, 1]) box(u + s * w * .23, .72, v, w * .32, .19, d * .48, s === 1 ? '#b2934e' : '#914642');
   }
-  if (space === 'parking') {
+  if (space === 'pitch') {
+    // Draw once, with short strips that follow the slope of the field.
+    if (x !== SCHOOL_PITCH.x || z !== SCHOOL_PITCH.z) return;
+    const a = SCHOOL_PITCH.length / 2, b = SCHOOL_PITCH.width / 2;
+    const white = '#e4e0ce';
+    const line = (x1: number, z1: number, x2: number, z2: number) => {
+      const length = Math.hypot(x2 - x1, z2 - z1);
+      const n = Math.ceil(length / 4);
+      const dx = (x2 - x1) / n, dz = (z2 - z1) / n;
+      for (let k = 0; k < n; k++) {
+        const u = x1 + k * dx, v = z1 + k * dz;
+        const low = ground(u, v), high = ground(u + dx, v + dz);
+        put('box', [u + dx / 2, (low + high) / 2 + .045, v + dz / 2],
+          [length / n + .03, .065, .18], white, 'plain',
+          [0, -Math.atan2(dz, dx), Math.atan2(high - low, length / n)]);
+      }
+    };
+    line(0, -b, 0, b);
+    for (let k = 0; k < 16; k++) {
+      const t = k * Math.PI / 8, t2 = (k + 1) * Math.PI / 8;
+      line(3 * Math.cos(t), 3 * Math.sin(t), 3 * Math.cos(t2), 3 * Math.sin(t2));
+    }
+    for (const sign of [-1, 1]) {
+      line(-a, sign * b, a, sign * b);
+      const end = sign * a, area = sign * (a - 5);
+      line(end, -b, end, b);
+      line(area, -5, area, 5);
+      for (const side of [-1, 1]) {
+        line(end, 5 * side, area, 5 * side);
+        box(end, 1.05, 1.65 * side, .14, 2.2, .14, white);
+        box(end + sign * .61, .1, 1.65 * side, 1.32, .14, .14, white);
+      }
+      box(end, 2.13, 0, .15, .16, 3.46, white);
+      box(end + sign * 1.2, .1, 0, .13, .14, 3.4, white);
+    }
+  } else if (space === 'cemetery') {
+    // Paired groups of low stone markers leave an open path through each plot.
+    for (const side of [-1, 1]) for (const dz of [-4.6, 4.6]) {
+      const u = side * 4.6;
+      box(u, .27, dz - 2, 4.5, .61, .52, '#4d6336');
+      for (const offset of [-1.12, 1.12]) {
+        const tint = hash2(x + u + offset, z + dz) < .5 ? '#5d5b55' : '#908d85';
+        box(u + offset, .09, dz + .45, 1.62, .28, 2.7, '#acaba0');
+        box(u + offset, .24, dz + .53, 1.28, .13, 2.18, '#636657');
+        box(u + offset, .63, dz - .73, 1.26, 1.15, .32, tint);
+      }
+    }
+  } else if (space === 'shelter') {
+    // The local +z axis points towards the stop's road, including on bends.
+    const tint = hash2(x,z) < .5 ? '#607d78' : '#8a5548';
+    box(0, .04, 3.64, 7.28, .24, 4.2, '#c0b9a5');
+    for (const sign of [-1,1]) {
+      box(sign * 2.26, 1.37, 3.18, .16, 2.64, 2.42, tint);
+      box(sign * 2.27, 1.42, 4.48, .18, 2.74, .18, '#e3dcbd');
+    }
+    box(0, 1.38, 2.02, 4.63, 2.68, .18, tint);
+    box(0, 1.57, 2.14, 3.64, 1.05, .09, '#454f52');
+    box(0, 2.81, 3.58, 5.38, .32, 3.72, '#525b5b');
+    box(0, 2.64, 5.33, 5.44, .18, .15, '#ded5ba');
+    seat(0, 2.99);
+    box(3.2, 1.63, 5.54, .12, 3.2, .12, '#7b7f78');
+    box(3.2, 2.9, 5.54, .84, .93, .12, '#35618a');
+    box(3.2, 2.9, 5.61, .63, .67, .06, '#ebebdc');
+  } else if (space === 'well') {
+    const y = ground(-3.24, -2.57);
+    put('cylinder', [-3.24, y + .44, -2.57], [2.28, 1.27, 2.28], '#979587', 'plaster');
+    put('cylinder', [-3.24, y + 1.09, -2.57], [2.49, .19, 2.49], '#71685a');
+    for (const sign of [-1,1])
+      put('box', [-3.24 + sign * .88, y + 1.85, -2.57], [.21, 1.87, .21], '#6b523d');
+    put('box', [-3.24, y + 1.9, -2.57], [2.44, .21, .22], '#795a3a');
+    put('hip', [-3.24, y + 2.62, -2.57], [2.77, 1.13, 3.21], '#793e32', 'metal');
+    bed(3.91, -3.58, 3.4, 1.7);
+    seat(4.16, 3.22);
+  } else if (space === 'parking') {
     // Marked bays occupy one edge. The through lane remains clear.
     for (let k = 0; k < 6; k++) box((k - 2.5) * 2.8, .065, -4.1, .105, .055, 4.9, '#e1dcca');
     for (let k = 0; k < 5; k++) {
