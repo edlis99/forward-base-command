@@ -33,6 +33,7 @@ const layers: [keyof DebugFlags, string][] = [
 ];
 const shortcuts = [
   ['WASD · Q / E · Wheel', 'Pan, rotate, zoom'], ['Home · Z', 'Focus troops, follow selection'],
+  ['[ / ]', 'Lower or raise camera angle'],
   ['Click / drag · Shift', 'Select, add or remove'], ['Ctrl+A · Esc', 'All forces, clear'],
   ['Right click / drag', 'Move, attack, occupy or face'], ['Shift / Ctrl + RMB', 'Queue or attack-move'],
   ['H · C · T · Shift+T', 'Hold, cover, dig, trench line'], ['U', 'Board or unload an APC'],

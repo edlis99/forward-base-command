@@ -18,6 +18,8 @@ import { RoadFurniture } from './RoadFurniture';
 import { Roadside } from './Roadside';
 import { MapSection, retainSections } from './mapSections';
 import { UNIT_SCALE } from './worldScale';
+import { cameraFraming, clearRoofs, readTilt } from './cameraTilt';
+import { CameraSettings } from '../components/CameraSettings';
 import { TerrainStream } from './terrainStream';
 import { meshHeight } from './groundCover';
 import { forcePanelHeight } from '../components/forceLayout';
@@ -1372,24 +1374,19 @@ function DistantHills() {
   </mesh>;
 }
 
-/** The original fixed camera angle (about 57° down), kept at the player's request. */
-const CAMERA_HEIGHT = 0.85, CAMERA_BACK = 0.55;
-/**
- * Zoom range (camera distance from the point it looks at, in cells). Fully
- * in, the camera is about 1.4 cells (22 m) above the ground and a soldier
- * stands a tenth of the screen tall; fully out, the whole region shows.
- */
+// Distances in cells, from a street close-up to the regional overview.
 const MIN_ZOOM = 1.6, MAX_ZOOM = 400;
 
 /** Screen corners for the minimap's view outline: [x in NDC, top edge?], clockwise from the top left. */
 const VIEW_CORNERS: [number, boolean][] = [[-1, true], [1, true], [1, false], [-1, false]];
 
-function CameraRig({ stream, inputRef, gameStateRef, inset }: { stream: TerrainStream; inset: number; inputRef: React.MutableRefObject<InputState>; gameStateRef: React.MutableRefObject<GameState> }) {
+function CameraRig({ stream, inputRef, gameStateRef, inset, tilt }: { tilt: React.MutableRefObject<number>; stream: TerrainStream; inset: number; inputRef: React.MutableRefObject<InputState>; gameStateRef: React.MutableRefObject<GameState> }) {
   const { camera, scene, size, gl } = useThree();
   const players = gameStateRef.current.units.filter(u => u.team === 'player' && u.alive);
   const targetRef = useRef({ x: players.reduce((n, u) => n + u.pos.x / S, 0) / (players.length || 1), z: players.reduce((n, u) => n + u.pos.y / S, 0) / (players.length || 1) });
   // The wheel sets where the zoom is going; the camera glides there.
-  const distRef = useRef(32), zoomTo = useRef(32);
+  const distRef = useRef(30), zoomTo = useRef(30);
+  const tiltNow = useRef(tilt.current);
   const tracking = useRef(false);
   // Zooming in closes on the ground point under the cursor.
   const anchorRef = useRef<{ x: number; z: number } | null>(null);
@@ -1433,7 +1430,9 @@ function CameraRig({ stream, inputRef, gameStateRef, inset }: { stream: TerrainS
       anchorRef.current = null;
       if (!tracking.current) {
         const available = Math.max(.3, Math.min(1, size.width / size.height, (size.height - inset - 44) / size.height));
-        zoomTo.current = Math.min(MAX_ZOOM, Math.max(5.5, (followed.span + 2.4) * 1.48 / available));
+        const framing = (followed.span + 2.4) * 1.48 / available;
+        const { fov } = cameraFraming(framing, tilt.current);
+        zoomTo.current = Math.min(MAX_ZOOM, Math.max(5.5, framing * Math.tan(25 * Math.PI / 180) / Math.tan(fov * Math.PI / 360)));
       }
       approachFormation(targetRef.current, followed, distRef.current, dt);
     } else if (tracking.current) {
@@ -1448,7 +1447,8 @@ function CameraRig({ stream, inputRef, gameStateRef, inset }: { stream: TerrainS
     if (Math.abs(zoomTo.current - distRef.current) < 1e-3 * zoomTo.current) { distRef.current = zoomTo.current; anchorRef.current = null; }
     const anchor = anchorRef.current;
     if (anchor && distRef.current < before) {
-      const k = distRef.current / before;
+      const lens = (r: number) => r * Math.tan(cameraFraming(r, tiltNow.current).fov * Math.PI / 360);
+      const k = lens(distRef.current) / lens(before);
       targetRef.current.x = anchor.x + (targetRef.current.x - anchor.x) * k;
       targetRef.current.z = anchor.z + (targetRef.current.z - anchor.z) * k;
     }
@@ -1473,21 +1473,32 @@ function CameraRig({ stream, inputRef, gameStateRef, inset }: { stream: TerrainS
     // Keep the view over the playable area; the scenery border fills the rest.
     targetRef.current.x = Math.max(PLAYABLE_CELLS[0], Math.min(PLAYABLE_CELLS[2], targetRef.current.x));
     targetRef.current.z = Math.max(PLAYABLE_CELLS[1], Math.min(PLAYABLE_CELLS[3], targetRef.current.z));
+    const oldTilt = tiltNow.current;
+    const eased = oldTilt + (tilt.current - oldTilt) * (1 - Math.exp(-Math.min(dt, .1) * 12));
+    const wanted = Math.abs(eased - tilt.current) < .02 ? tilt.current : eased;
     const { x, z } = targetRef.current;
     const ty = surfaceY(x, z);
     camera.userData.focusY = ty;
-    const place = (distance: number) => {
-      const back = distance * CAMERA_BACK;
+    const place = (distance: number, progress: number) => {
+      tiltNow.current = oldTilt + (wanted - oldTilt) * progress;
+      const { back, height, fov } = cameraFraming(distance, tiltNow.current);
+      if (camera instanceof THREE.PerspectiveCamera && camera.fov !== fov) {
+        camera.fov = fov;
+        camera.updateProjectionMatrix();
+      }
       const camX = x - fx * back, camZ = z - fz * back;
       // Stay above hills even at the closest zoom.
       const floor = surfaceY(camX, camZ) + Math.min(1.5, .4 + distance * .25);
-      camera.position.set(camX, Math.max(ty + distance * CAMERA_HEIGHT, floor), camZ);
+      const eye = Math.max(ty + height, floor);
+      const y = distance < 10 ? clearRoofs(gameStateRef.current.terrain, camX, camZ, eye, surfaceY) : eye;
+      camera.position.set(camX, y, camZ);
+      camera.userData.focusDistance = Math.hypot(back, y - ty);
       camera.lookAt(x, ty, z);
       camera.updateMatrixWorld();
     };
-    const d = stream.position(camera, before, distRef.current, place);
+    const d = stream.position(camera, before, distRef.current, place, wanted !== oldTilt);
     distRef.current = d;
-    if (scene.fog instanceof THREE.Fog) { scene.fog.near = d * 2.2 + 30; scene.fog.far = d * 5 + 140; }
+    if (scene.fog instanceof THREE.Fog) { scene.fog.near = d * .68 + 2; scene.fog.far = d * 3.45 + 26; }
     // Minimap, culling and picking all use the displayed view.
     visibleGround.fit(camera);
     const top = 1 - 2 * Math.min(44, size.height / 2) / size.height, bottom = 1 - 2 * Math.max(44, size.height - inset) / size.height;
@@ -1568,7 +1579,7 @@ function SunLight({ mapSize }: { mapSize: number }) {
       <directionalLight
         ref={ref}
         position={[W / 2 + 120, 190, H / 2 + 90]}
-        intensity={2.28} color="#ffefd8"
+        intensity={2.38} color="#fff0db"
         castShadow
         shadow-mapSize-width={mapSize} shadow-mapSize-height={mapSize}
         shadow-bias={-0.0003} shadow-normalBias={0.02}
@@ -1602,6 +1613,8 @@ function TerrainReadout({ gameStateRef, inputRef }: Pick<SceneProps, 'gameStateR
 const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, inputRef, onChange, onReady, running }) => {
   const terrain = gameStateRef.current.terrain;
   const stream = useMemo(() => new TerrainStream(), []);
+  const [initialTilt] = useState(readTilt);
+  const tilt = useRef(initialTilt);
   // Release the previous board and its per-terrain caches on exit. Each
   // match starts at the initial camera distance even after a close-up.
   React.useLayoutEffect(() => {
@@ -1643,8 +1656,8 @@ const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, input
           <Sky distance={3600} sunPosition={[SUN_DIR[0], SUN_DIR[1], SUN_DIR[2]]} turbidity={7} rayleigh={1.1} mieCoefficient={0.006} mieDirectionalG={0.86} />
         </group>
         {/* Sky/bounce fill: enough to keep shade readable, low enough that shapes have form */}
-        <hemisphereLight args={['#d2e4fa', '#817963', 0.83]} />
-        <ambientLight intensity={0.17} />
+        <hemisphereLight args={['#cde3ff', '#978770', 1.06]} />
+        <ambientLight intensity={0.19} />
         {/* Shadows follow the camera across the expanded region. */}
         <SunLight key={mapSize} mapSize={mapSize} />
 
@@ -1654,7 +1667,7 @@ const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, input
         <BattleDriver gameStateRef={gameStateRef} inputRef={inputRef} running={running} />
         <UnitBadgePositions inset={inset} gameStateRef={gameStateRef} elements={unitBadges} />
         <SettlementLabelPositions elements={settlementLabels} />
-        <CameraRig stream={stream} inset={inset} inputRef={inputRef} gameStateRef={gameStateRef} />
+        <CameraRig tilt={tilt} stream={stream} inset={inset} inputRef={inputRef} gameStateRef={gameStateRef} />
         <ViewLodDriver />
         <OuterGround terrain={terrain} regional={gameStateRef.current.mission.mapLayout === 'leipalingis_region'} />
         <DistantHills />
@@ -1708,6 +1721,7 @@ const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, input
       })}
       <CampaignMap gameStateRef={gameStateRef} inputRef={inputRef} />
       <TerrainReadout gameStateRef={gameStateRef} inputRef={inputRef} />
+      <CameraSettings tilt={tilt} />
       <button onClick={() => { saveGraphics(!highQuality); setHighQuality(!highQuality); }} style={{bottom: 'calc(var(--hud-bottom) + 10px)'}}
         title="Switch between High and Standard graphics" className="absolute left-3 text-[11px] font-mono px-2 py-1.5 rounded-sm border border-[#547078] bg-[#0b181ee6] text-[#d2e0e4] hover:bg-[#243f48]">
         Graphics: {highQuality ? (quality ? `High (auto ${quality})` : 'High') : 'Standard'}

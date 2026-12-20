@@ -17,31 +17,31 @@ type Strip = [x: number, z: number, spaces: string, degrees?: number];
 // particular street. The space inside a block stays open to moving units.
 const frontages: Front[] = [
   // Leipalingis. The east courtyard has two long facades and a shorter return.
-  [225,160,3,-92,'flats',4], [228,159,3,0,'flats',5], [228,163,3,180,'flats',4],
-  [232,162,2,90,'flats',3], [225,166,3,180,'terrace',2], [229,166,2,180,'terrace',2],
+  [225,160,3,-92,'flats',6], [228,159,3,0,'flats',9], [228,163,3,180,'flats',5],
+  [232,162,2,90,'flats',8], [225,166,3,180,'terrace',2], [229,166,2,180,'terrace',3],
   [223,168,2,83,'shops',2], [219,167,2,90,'terrace',2],
   // The market occupies the two narrow islands, across from the church.
-  [219,161,2,-9,'shops',2], [220,163,3,-6,'shops',2], [222,166,2,177,'terrace',2],
-  [213,154,3,177,'school',2], [210,157,2,-93,'shops',2],
-  [210,160,3,-92,'terrace',2], [208,161,2,90,'flats',4],
+  [219,161,2,-9,'shops',2], [220,163,3,-6,'shops',3], [222,166,2,177,'terrace',2],
+  [213,154,3,177,'school',3], [210,157,2,-93,'shops',3],
+  [210,160,3,-92,'terrace',2], [208,161,2,90,'flats',5],
   [205,164,2,-8,'flats',3], [208,168,3,0,'terrace',2],
-  [218,157,3,-11,'terrace',2], [224,155,3,-10,'flats',3],
+  [218,157,3,-11,'terrace',2], [224,155,3,-10,'flats',4],
   [205,152,2,1,'shops',2], [206,154,2,-89,'terrace',2],
   [212,150,2,0,'terrace',2], [216,151,2,-3,'shops',2],
   // South of the market, a green between the two stairwell blocks.
-  [225,169,3,1,'flats',4], [229,169,3,0,'flats',5], [225,172,3,179,'flats',3],
+  [225,169,3,1,'flats',5], [229,169,3,0,'flats',7], [225,172,3,179,'flats',3],
   [229,172,2,177,'terrace',2], [233,170,2,84,'shops',2],
   // West quarter, across the lane from the school.
-  [200,159,3,90,'flats',3], [201,161,2,-96,'flats',4], [205,157,3,89,'flats',5],
+  [200,159,3,90,'flats',3], [201,161,2,-96,'flats',8], [205,157,3,89,'flats',5],
   [202,154,2,2,'terrace',2], [200,154,2,0,'shops',2],
 
   // Seirijai. The school is south of Algirdo, the church faces west
-  // across Vytauto. Limit the flats to short three-storey walk-ups.
-  [236,53,2,0,'church',2], [224,45,2,160,'school',2],
+  // across Vytauto. Keep the church above the lower residential skyline.
+  [236,53,2,0,'church',2], [224,45,2,160,'school',3],
   [222,46,2,160,'school',2],
   [231,51,2,-116,'shops',2], [232,46,2,84,'shops',2],
   [237,52,2,0,'terrace',2], [235,50,2,65,'terrace',2],
-  [233,46,3,169,'flats',3], [238,42,2,83,'flats',3],
+  [233,46,3,169,'flats',4], [238,42,2,83,'flats',5],
   [244,50,3,90,'flats',3], [241,50,2,-90,'terrace',2],
   [242,61,3,1,'shops',2],
   [231,63,2,160,'terrace',2], [226,57,2,85,'terrace',2],

@@ -1,3 +1,5 @@
+import { visibleGround } from './visibleGround';
+import { instanceWindow } from './instanceWindow';
 import { prepareColourMap } from './materials';
 import React, { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useFrame, useLoader, useThree } from '@react-three/fiber';
@@ -6,6 +8,7 @@ import { PendingScenery } from './StartupGate';
 import { canopyMaterial } from './canopyReveal';
 import { clusterMap, crownShadow, distCrown, middleTree, forestGeometry, type ForestSpecies, type ForestDetail } from './ForestMeshes';
 import { ImportedPines } from './ImportedPines';
+import { ambienceUniforms } from './ambienceUniforms';
 import { viewFocus } from './viewFocus';
 import { distribute, speciesOrder, treeMatrix, treeTint, type TreePlacement } from './treePlacement';
 import { drawInShadowPassOnly, shadowOnlyMaterial } from './shadowOnly';
@@ -28,6 +31,20 @@ const texturePaths = [
 interface TreeMaterials { wood: THREE.MeshStandardMaterial; foliage: THREE.MeshStandardMaterial; }
 type Materials = Record<ForestSpecies, TreeMaterials>;
 
+// The moving crown stays anchored at the trunk. Phase follows the land,
+// so adjacent trees bend with the same gust while small branches flutter.
+function crownWind(shader: THREE.WebGLProgramParametersWithUniforms) {
+  shader.uniforms.uCrownTime = ambienceUniforms.uTime;
+  shader.vertexShader = 'uniform float uCrownTime;\n' + shader.vertexShader.replace('#include <begin_vertex>', `
+    #include <begin_vertex>
+    #ifdef USE_INSTANCING
+      float phase = dot(instanceMatrix[3].xz, vec2(.83, .56)) - uCrownTime * 1.6;
+      float sway = .009 * sin(phase) + .004 * sin(phase * 2.1 + position.z * 5.);
+      transformed.xz += vec2(.83, .56) * sway * smoothstep(.34,1.,position.y);
+    #endif
+  `);
+}
+
 function useForestMaterials(): Materials {
   const textures = useLoader(THREE.TextureLoader, texturePaths);
   const result = useMemo(() => {
@@ -42,12 +59,14 @@ function useForestMaterials(): Materials {
       });
       const leaves = canopyMaterial();
       leaves.map = foliage;
+      leaves.color.setRGB(.73, .81, .86);
       leaves.alphaTest = .32;
       // Light both faces as part of the crown, so every tilted spray doesn't
       // swap from sunlit to black when orbiting the camera.
       const reveal = leaves.onBeforeCompile;
       leaves.onBeforeCompile = (shader, renderer) => {
         reveal.call(leaves, shader, renderer);
+        crownWind(shader);
         shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_begin>',
           '#include <normal_fragment_begin>\nnormal = normalize(vNormal);');
       };
@@ -83,6 +102,8 @@ function InstanceGeometry({ trees, geometry, material, wood, casts }: {
   casts: boolean;
 }) {
   const mesh = useRef<THREE.InstancedMesh>(null);
+  const compact = useRef<ReturnType<typeof instanceWindow>>();
+  useFrame(() => { compact.current?.(visibleGround.frustum); });
   useLayoutEffect(() => {
     if (!mesh.current) return;
     const dummy = new THREE.Object3D(), tint = new THREE.Color();
@@ -96,11 +117,15 @@ function InstanceGeometry({ trees, geometry, material, wood, casts }: {
     });
     mesh.current.instanceMatrix.needsUpdate = true;
     if (mesh.current.instanceColor) mesh.current.instanceColor.needsUpdate = true;
+    // A previous pan may have compacted this same mesh. When equally sized
+    // near/far groups exchange trees, rebuild from the whole group.
+    mesh.current.count = trees.length;
     mesh.current.computeBoundingSphere();
-  }, [trees, wood]);
+    compact.current = trees.length >= 32 ? instanceWindow(mesh.current) : undefined;
+  }, [trees, wood, geometry, material]);
   if (!trees.length) return null;
   return <instancedMesh ref={mesh} args={[geometry, material, trees.length]}
-    castShadow={casts} receiveShadow={false} frustumCulled raycast={() => null} />;
+    castShadow={casts} receiveShadow frustumCulled raycast={() => null} />;
 }
 
 /**
@@ -128,9 +153,20 @@ function CrownShadows({ trees, geometry }: { trees: TreePlacement[]; geometry: T
 }
 
 const middleMaterial = canopyMaterial();
+const revealMiddle = middleMaterial.onBeforeCompile;
+middleMaterial.onBeforeCompile = (shader, renderer) => {
+  revealMiddle.call(middleMaterial, shader, renderer);
+  crownWind(shader);
+  // Avoid dark flat patches when the camera sees the back of a spray.
+  // Keep the cutout around individual leaves for one more mip level.
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\nnormal = normalize(vNormal);')
+    .replace('#include <map_fragment>', 'diffuseColor *= texture2D(map, vMapUv, -.72);');
+};
+middleMaterial.customProgramCacheKey = () => 'middle-crowns-wind';
 middleMaterial.map = clusterMap;
 middleMaterial.side = THREE.DoubleSide;
-middleMaterial.alphaTest = .38;
+middleMaterial.alphaTest = .46;
 middleMaterial.vertexColors = true;
 middleMaterial.emissive.set('#324937');
 middleMaterial.emissiveIntensity = .1;
@@ -169,19 +205,19 @@ function LoadedForest({ pine, broadleaf, highQuality }: {
   // Nearest few pines that use the 25k-triangle imported model (per section).
   const [importKeys, setImportKeys] = useState<string[]>([]);
   const pineKeys = useMemo(() => new Set(groups.pine.map(item => item.key)), [groups]);
-  const checkTimer = useRef(0), focus = useRef({ x: 0, z: 0 });
+  const checkTimer = useRef(.8), focus = useRef({ x: 0, z: 0 });
   const lastKeys = useRef('');
   useFrame((_, delta) => {
     if (dist || !close) return;
     checkTimer.current += Math.min(.1, delta);
-    if (checkTimer.current < .8) return;
+    if (checkTimer.current < .45) return;
     checkTimer.current = 0;
     const selected: Array<{ key: string; distance: number }> = [];
     const { x, z } = viewFocus(camera, focus.current);
     if (camera.position.y - (camera.userData.focusY ?? 0) < (highQuality ? 18 : 12)) {
       speciesOrder.forEach(species => groups[species].forEach(({ tree, key }) => {
         const distance = Math.hypot(tree.x - x, tree.z - z);
-        if (distance < (highQuality ? 13 : 9))
+        if (distance < (highQuality ? 9 : 6))
           selected.push({ key, distance });
       }));
     }

@@ -9,11 +9,11 @@ import { useSyncExternalStore } from 'react';
  * closed crowns by one layer for the whole map (DistForest.tsx), and the bushes drop to a few triangles.
  */
 export const CAMERA_FOV = 50;
-/** The camera's distance to the point it looks at, over its height above that point (the rig's fixed angle). */
+/** The camera's distance to the point it looks at, over its height above that point (fallback for the classic view). */
 const DISTANCE_PER_HEIGHT = 1.19;
 /** Pixels (across the view) one cell of ground measures at the point the camera looks at. */
-export function pixelsPerCell(cameraHeight: number, viewportHeight: number, fovDeg = CAMERA_FOV): number {
-  const distance = Math.max(1, cameraHeight) * DISTANCE_PER_HEIGHT;
+export function pixelsPerCell(cameraHeight: number, viewportHeight: number, fovDeg = CAMERA_FOV,
+  distance = Math.max(1, cameraHeight) * DISTANCE_PER_HEIGHT): number {
   return viewportHeight / (2 * Math.tan(fovDeg * Math.PI / 360) * distance);
 }
 
@@ -26,7 +26,8 @@ export function nextDistMode(was: boolean, pixels: number): boolean {
 
 /** Hysteresis prevents rebuilding the rigs while hovering near the transition. */
 export function nextCloseMode(current: boolean, pixels: number) {
-  return current ? pixels >= 46 : pixels > 56;
+  // Below 72 pixels per cell a soldier is still only eight pixels tall.
+  return current ? pixels >= 50 : pixels > 72;
 }
 
 const state = { close: false, dist: false, pixels: 99, forestReady: false };
@@ -35,8 +36,8 @@ const listeners = new Set<() => void>();
 const forced = typeof location === 'undefined' ? null : new URLSearchParams(location.search).get('dist');
 
 /** Called every frame with where the camera is; tells the layers that follow the far levels when the mode changes. */
-export function updateViewLod(cameraHeight: number, viewportHeight: number) {
-  state.pixels = pixelsPerCell(cameraHeight, viewportHeight);
+export function updateViewLod(cameraHeight: number, viewportHeight: number, fov?: number, distance?: number) {
+  state.pixels = pixelsPerCell(cameraHeight, viewportHeight, fov, distance);
   const next = forced === 'on' ? true : forced === 'off' ? false : nextDistMode(state.dist, state.pixels);
   const close = nextCloseMode(state.close, state.pixels);
   if (next === state.dist && close === state.close) return;

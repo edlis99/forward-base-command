@@ -32,20 +32,23 @@ export class TerrainStream {
   /** Keep normal wheel easing within the preloaded strip. On a large scroll,
    * walk only to its edge while React prepares the next strip. The requested
    * view must stay ahead even if the displayed camera has to stand still. */
-  position(camera: Camera, before: number, desired: number, place: (distance: number) => void) {
+  position(camera: Camera, before: number, desired: number, place: (distance: number, progress: number) => void, tilting = false) {
     // Limit a single jump's work to roughly one new ring of tiles.
     const next = this.ready.size === MAP_SECTIONS.length ? desired : Math.min(desired, before + 24);
-    place(next);
+    place(next, 1);
     this.requested.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-    if (next <= before || this.covered(this.requested)) return next;
-    let low = before, high = next;
+    if ((!tilting && next <= before) || this.covered(this.requested)) return next;
+    // A lens change can also reveal ground at a fixed distance. Advance
+    // both parts of the move together up to the last fully loaded view.
+    const distance = (t: number) => before + (next - before) * t;
+    let low = 0, high = 1;
     for (let i = 0; i < 6; i++) {
       const mid = (low + high) / 2;
-      place(mid);
+      place(distance(mid), mid);
       if (this.covered(this.view.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse))) low = mid;
       else high = mid;
     }
-    place(low);
-    return low;
+    place(distance(low), low);
+    return distance(low);
   }
 }

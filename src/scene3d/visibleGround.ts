@@ -7,10 +7,13 @@ export class GroundView {
   right = Infinity;
   top = -Infinity;
   bottom = Infinity;
+  readonly frustum = new THREE.Frustum();
+  private clip = new THREE.Matrix4();
   private ray = new THREE.Vector3();
 
   fit(camera: THREE.Camera) {
     const eye = camera.position;
+    this.frustum.setFromProjectionMatrix(this.clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     this.left = this.top = Infinity;
     this.right = this.bottom = -Infinity;
     for (let i = 0; i < 4; i++) {

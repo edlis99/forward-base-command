@@ -235,7 +235,7 @@ export function forestGeometry(species: ForestSpecies, variant: number, detail: 
  * turn successive whorls to break up the repeating hexagonal outline.
  */
 const CROWN_COLOUR: Record<ForestSpecies, string> = {
-  pine: '#465e4f', spruce: '#314b43', birch: '#768e52', oak: '#5d753d', alder: '#496437', apple: '#526b3e',
+  pine: '#495e51', spruce: '#364e47', birch: '#778b55', oak: '#617542', alder: '#516840', apple: '#596e43',
 };
 /** [height, radius, light] of each ring of a crown, bottom to top; a radius of 0 closes the crown to a point. */
 const CROWN_PROFILE: Record<ForestSpecies, Array<[number, number, number]>> = {
@@ -314,7 +314,7 @@ export function middleTree(species: ForestSpecies): THREE.BufferGeometry {
   writer.tube(v(0, -.025, 0), v(.018, .77, -.02), girth, girth * .45, 4);
   for (let i = 0; i < writer.colors.length; i += 3) bark.toArray(writer.colors, i);
   const vertex = (p: THREE.Vector3, n: THREE.Vector3, shade: number) => {
-    const k = writer.addVertex(p, n.normalize(), p.x * .67 + p.y * .24, p.z * .67 + p.y * .13, shade);
+    const k = writer.addVertex(p, n.normalize(), p.x * .94 + p.y * .16, p.z * 1.49 + p.y * .68, shade);
     writer.colors[k * 3] *= base.r;
     writer.colors[k * 3 + 1] *= base.g;
     writer.colors[k * 3 + 2] *= base.b;
@@ -326,7 +326,9 @@ export function middleTree(species: ForestSpecies): THREE.BufferGeometry {
   const bough = (x: number, y: number, z: number, radius: number, rise: number, rotation: number, sides: number) => {
     const light = (.49 + y * .70) * (.89 + rand() * .32);
     sprays.push([x, y, z, radius, rotation, light]);
-    radius *= .78;
+    // Keep the angular interior under the textured tips, including when
+    // looking across the canopy at a low angle.
+    radius *= conifer ? .56 : .59;
     const top = vertex(v(x * .94, y + rise, z * .94), v(x * .3, 1, z * .3), light * 1.57);
     const bottom = vertex(v(x * .92, y - rise * .49, z * .92), v(x * .35, -1, z * .35), light * .56);
     const first = top + 2;
@@ -349,20 +351,24 @@ export function middleTree(species: ForestSpecies): THREE.BufferGeometry {
     const offset = spread * (.43 + .19 * rand());
     const height = profile[0][0] + (.84 - profile[0][0]) * t + rand() * .045;
     bough(Math.cos(a) * offset, height, Math.sin(a) * offset,
-      spread * (conifer ? .52 : .59), (conifer ? .2 : .24) * (1 - .5 * t), a, conifer ? 3 : 4);
+      spread * (conifer ? .52 : .59), (conifer ? .158 : .19) * (1 - .5 * t), a, conifer ? 3 : 4);
   }
   bough(.018, .805, -.012, spruce ? .15 : pine ? .22 : oak ? .34 : .26, .195, 1, 6);
-  for (let j = 0; j < writer.uv.length; j += 2) writer.uv[j] = Math.max(.02, Math.min(.48, .25 + .29 * (writer.uv[j] - .15)));
+  for (let j = 0; j < writer.uv.length; j += 2) {
+    writer.uv[j] = Math.max(.02, Math.min(.48, .25 + .38 * (writer.uv[j] - .11)));
+    writer.uv[j + 1] = Math.max(.02, Math.min(.98, writer.uv[j + 1] + .12));
+  }
   for (const [x, y, z, size, a, light] of sprays) {
     for (const side of [-1, 1]) {
       const begin = writer.positions.length / 3;
       const reach = oak || apple ? .97 : 1.10;
-      const p = v(x * reach, y + size * (.14 + rand() * .16), z * reach);
+      const p = v(x * reach, y + size * (.19 + rand() * .17), z * reach);
       const ang = a + side * (.33 + rand() * .38);
-      writer.sprig(p, size * (conifer ? 1.86 : 1.68), size * (conifer ? 1.71 : 1.60),
+      const tip = oak || apple ? size * .89 : size;
+      writer.sprig(p, tip * (conifer ? 2 : 1.95), tip * (conifer ? 1.81 : 1.86),
         ang, -1.11 + side * .43, light * (1.12 + rand() * .88));
       for (let j = begin; j < begin + 4; j++) {
-        writer.uv[2 * j] = .512 + writer.uv[2 * j] * .477;
+        writer.uv[2 * j] = .502 + writer.uv[2 * j] * .496;
         writer.positions[3 * j + 1] = Math.min(.996, writer.positions[3 * j + 1]);
         writer.colors[j * 3] *= base.r;
         writer.colors[j * 3 + 1] *= base.g;
@@ -384,7 +390,7 @@ export function boughTexture() {
   const sample = (x: number, y: number) => noise[(x & 63) + ((y & 63) * side)];
   for (let y = 0; y < side; y++) for (let x = 0; x < side; x++) {
     const fleck = sample(x, y), clump = (sample(x + 1, y) + sample(x, y + 1) + sample(x - 1, y + 1)) / 3;
-    const value = Math.min(255, 58 + 138 * fleck + 118 * clump);
+    const value = Math.min(255, 30 + 168 * fleck + 163 * clump);
     const offset = (y * side + x) * 4;
     data[offset] = data[offset + 1] = data[offset + 2] = value;
     data[offset + 3] = 255;

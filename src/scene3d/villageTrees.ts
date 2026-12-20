@@ -85,8 +85,8 @@ export function villageTrees(terrain: TerrainCell[][], x: number, z: number, out
     if (r(60) < (cell.buildingKind === 'house' ? .81 : .62)) {
       const wing = crossHouse(cell, x, z)?.wing;
       if (wing) shade(-Math.sign(wing) * 6.17, 5.88, 62);
-      else if (r(63) < .72) shade(-6.3, r(61) < .71 ? 5.3 : -6.8, 62);
-      else fruit(-5.4, 5.45, 80);
+      else if (r(63) < .72) shade(-6.94, r(61) < .71 ? 5.82 : -6.8, 62);
+      else fruit(-6.3, 6.03, 80);
     }
   } else if (cell.buildingKind === 'church' || cell.buildingKind === 'civic') {
     shade(-6.6, 6.4, 85);

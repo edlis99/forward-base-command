@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { generateTerrain } from '../game/terrain';
-import { METRE, chimneyOf, cottagePlan } from '../scene3d/villagePlans';
+import { CELL_SIZE } from '../game/constants';
+import { METRE, chimneyOf, cottagePlan, crossHouse } from '../scene3d/villagePlans';
 import { villageTrees } from '../scene3d/villageTrees';
 import type { TreePlacement } from '../scene3d/VolumetricTrees';
 
@@ -10,12 +11,14 @@ const terrain = generateTerrain('leipalingis_region', 1917);
 const TANK_HEIGHT = .157, TANK_LENGTH = .5; // cells (tank model at UNIT_SCALE.tank)
 
 describe('village scale', () => {
-  it('builds cottages at real size next to a tank: as long as it, a ridge under three of its heights', () => {
-    const cells = terrain.flat().filter(c => c.type === 'urban' && (c.buildingKind ?? 'house') === 'house');
+  it('keeps cottage depth and ridge height in scale with a tank across all settlements', () => {
+    const cells = terrain.flat().filter(c => c.type === 'urban' && !c.estate && (c.buildingKind ?? 'house') === 'house');
     expect(cells.length).toBeGreaterThan(200);
-    for (const c of cells.slice(0, 80)) {
-      const x = c.x / 32, z = c.y / 32, plan = cottagePlan(x, z), flue = chimneyOf(c, x, z)!;
-      const ridge = flue.top - .75; // the chimney stands .75 m over the ridge
+    for (const c of cells) {
+      const x = c.x / CELL_SIZE, z = c.y / CELL_SIZE;
+      const cross = crossHouse(c, x, z);
+      const plan = cross ?? cottagePlan(x, z, !!c.settlementId);
+      const ridge = chimneyOf(c, x, z)!.top - (cross ? .89 : .75);
       expect(plan.D * METRE).toBeGreaterThan(TANK_LENGTH);
       expect(plan.D * METRE).toBeLessThan(TANK_LENGTH * 1.6);
       expect(ridge).toBeGreaterThan(5.5); expect(ridge).toBeLessThan(8.5);

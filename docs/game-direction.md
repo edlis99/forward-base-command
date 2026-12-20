@@ -31,6 +31,8 @@ The designed town covers a larger area than Seirijai. The market, school and lon
 
 The local model scale is 16 metres per cell. A standing soldier measures about 1.84 m, a tank about 8 m long and an apartment entrance 2.15 m tall. Inspect the southern street at (226, 171) to compare them.
 
+Leipalingis has three to nine storeys in its apartment quarters. The eastern courtyard at (229, 162) has the highest roofline. Seirijai has three to five storeys and keeps the church visible over the market. These heights are an artistic choice for the game. Village houses use a mix of one and two storeys with compact variants for tight plots.
+
 Ground observers can detect a tank or APC behind a single building within 45% of their usual spotting range. Detection builds more slowly there. A second building, a wall or a ridge still masks the contact. Firing requires a clear line of sight. Infantry behind buildings retain their previous concealment.
 
 ## Seirijai and the villages
@@ -100,6 +102,9 @@ The briefing screen offers Advance & Secure (RAAS) and Operation Silver Birch (c
 
 
 ## Presentation and camera controls
+
+- Open **Camera** above **Graphics** to choose Low (30°), Angled (35°, default), Classic (57°) or High (75°). Use the slider for single degrees or **[** and **]** for five-degree steps. The saved setting measures downward from the horizon. Lower views gradually lift to Classic as you zoom out and return automatically on the way in.
+- Test the camera over (229, 165) with a vehicle selected. Turn across the roofs, change angle at a fixed distance and scroll out rapidly. Check the minimap outline, the vehicle badge and the edges of the terrain.
 
 - **Z** or **Follow** on the roster frames the current selection. The camera follows the interpolated group centre. Turn with Q/E or adjust the zoom with the wheel. Pan, click the minimap or an objective, clear the selection, or press Z again to release the camera.
 - **Home** still centres the view once. **M** toggles audio. The graphics preset and mute preference persist in local storage when available.

@@ -24,7 +24,9 @@ describe('Regional street plans', () => {
     const flats = (id: string) => sites.filter(s => s.style === 'flats' && board[s.z][s.x].settlementId === id);
     expect(flats('leipalingis')).toHaveLength(13);
     expect(flats('seirijai')).toHaveLength(3);
-    expect(flats('seirijai').every(s => s.floors === 3)).toBe(true);
+    expect(flats('seirijai').map(s => s.floors).sort()).toEqual([3, 4, 5]);
+    expect(flats('leipalingis').filter(s => s.floors >= 8)).toHaveLength(3);
+    expect(Math.max(...flats('leipalingis').map(s => s.floors))).toBe(9);
     const reserved = cells.filter(c => c.estate);
     expect(reserved.every(c => c.settlementId && c.settlementId === board[c.estate!.z][c.estate!.x].settlementId && c.type === 'urban' &&
       c.blocksLOS && c.vehicleImpassable && !c.roadName && !c.yard && !c.publicSpace)).toBe(true);

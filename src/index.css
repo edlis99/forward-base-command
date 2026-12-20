@@ -109,3 +109,21 @@ All colors MUST be HSL.
     @apply bg-background text-foreground;
   }
 }
+
+#camera-panel {
+  bottom: min(36px, 100dvh - var(--hud-bottom) - 280px);
+}
+
+/* A selected squad leaves a short strip between the HUD and the roster. */
+@media (min-width: 452px) and (max-height: 490px) {
+  #camera-panel {
+    position: fixed;
+    top: 52px;
+    left: 156px;
+    bottom: auto;
+    padding: 8px;
+  }
+  #camera-panel p {
+    display: none;
+  }
+}

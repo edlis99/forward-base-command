@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { TerrainCell } from '../game/types';
 import { MapSection } from './mapSections';
 import { LEIPALINGIS_ROADS, MapRoad } from '../game/maps/leipalingis';
-import { groundTex, SURFACES, TILE_CELLS } from './groundTextures';
+import { groundTex, hardscapeTex, SURFACES, TILE_CELLS } from './groundTextures';
 import { ambienceUniforms } from './ambienceUniforms';
 import { builtRoundabouts, trafficPlan } from './roadRules';
 import { FIELD_COLOUR } from './countryside';
@@ -418,7 +418,6 @@ export function landscapeMaterial(_grain: THREE.Texture, roads: THREE.Texture | 
     SURFACES.forEach((_, i) => { shader.uniforms[`gDiff${i}`] = { value: diffuse[i] }; });
     shader.uniforms.gTile = { value: 1 / TILE_CELLS };
     if (grass) { shader.uniforms.gCover = { value: grass.mask }; shader.uniforms.gCoverUv = { value: grass.uv }; }
-    shader.uniforms.asphaltTex = { value: diffuse[5] };
     shader.uniforms.uTime = ambienceUniforms.uTime;
     shader.vertexShader = 'attribute vec3 splatA;\nattribute vec3 splatB;\nuniform float gTile;\nvarying vec3 vSplatA;\nvarying vec3 vSplatB;\nvarying vec2 gUv;\n' + shader.vertexShader;
     // Grass, soil and fields are matte: never glossier than this (roads set their own below).
@@ -429,6 +428,8 @@ export function landscapeMaterial(_grain: THREE.Texture, roads: THREE.Texture | 
       shader.uniforms.gravelNormal = { value: groundTex('gravel', 'normal') };
     }
     if (roadData) {
+      shader.uniforms.pavingTex = { value: hardscapeTex('paving') };
+      shader.uniforms.vergeTex = { value: hardscapeTex('verge') };
       shader.uniforms.roadData = { value: roadData };
       shader.uniforms.roadOverlap = { value: roadData.userData.overlap };
       shader.uniforms.roadBounds = { value: new THREE.Vector4(section.x - ROAD_GUTTER, section.y - ROAD_GUTTER,
@@ -447,7 +448,7 @@ export function landscapeMaterial(_grain: THREE.Texture, roads: THREE.Texture | 
       + 'float cNoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);\n'
       + '  return mix(mix(cHash(i), cHash(i + vec2(1.0, 0.0)), u.x), mix(cHash(i + vec2(0.0, 1.0)), cHash(i + vec2(1.0, 1.0)), u.x), u.y); }\n'
       + (roadData ? FIELD_COLOUR : '')
-      + (roadData ? 'uniform sampler2D roadData;\nuniform sampler2D roadOverlap;\nuniform sampler2D asphaltNormal;\nuniform sampler2D gravelNormal;\nvarying vec2 campaignUv;\n' : '')
+      + (roadData ? 'uniform sampler2D pavingTex;\nuniform sampler2D vergeTex;\nuniform sampler2D roadData;\nuniform sampler2D roadOverlap;\nuniform sampler2D asphaltNormal;\nuniform sampler2D gravelNormal;\nvarying vec2 campaignUv;\n' : '')
       + (ribbon ? 'uniform sampler2D asphaltNormal;\nuniform sampler2D gravelNormal;\nvarying vec4 vRoadA;\nvarying float vRoadF;\n' : '')
       + (grass ? 'uniform sampler2D gCover;\nuniform vec2 gCoverUv;\n' : '')
       + shader.fragmentShader;
@@ -528,7 +529,7 @@ export function landscapeMaterial(_grain: THREE.Texture, roads: THREE.Texture | 
         }`);
     }
   };
-  material.customProgramCacheKey = () => `polyhaven-landscape-v12-${roadData ? 'r' : ribbon ? 'b' : 'n'}${grass ? 'g' : ''}${flat !== undefined ? `f${flat}` : ''}`;
+  material.customProgramCacheKey = () => `polyhaven-landscape-v13-${roadData ? 'r' : ribbon ? 'b' : 'n'}${grass ? 'g' : ''}${flat !== undefined ? `f${flat}` : ''}`;
   return material;
 }
 
@@ -568,13 +569,22 @@ const roadSurfaceGlsl = (ribbon: boolean) => `
       diffuseColor.rgb = mix(diffuseColor.rgb, sward, smoothstep(.03, .68, vSplatA.x + vSplatA.y));
       // Borders, gardens and the old turf by houses, with mottled gravel on
       // driveways. Keep contact shadows under foliage and buildings in Standard.
+      // Metre-scale stones on the pedestrian areas. Use a second scan
+      // for compacted soil at entrances and worn roadside margins.
+      vec3 stones = texture2D(pavingTex, rw * 5.2).rgb;
+      vec3 worn = texture2D(vergeTex, rw * 3.3).rgb;
+      float stoneGrain = clamp(dot(stones, vec3(1.34,2.7,.84)), .42, 1.54);
+      float wornGrain = clamp(dot(worn, vec3(1.03,1.98,.49)), .51, 1.48);
       float built = smoothstep(.03, .40, region.g);
       float garden = built * (1. - smoothstep(.81, 1., region.b));
       float soilLight = dot(diffuseColor.rgb, vec3(.24,.62,.14));
       vec3 lawn = vec3(.128,.18,.083) * clamp(.57 + soilLight * 2.6,.68,1.35);
       diffuseColor.rgb = mix(diffuseColor.rgb, lawn, garden * .81);
       vec3 gravelYard = mix(vec3(.24,.192,.139), vec3(.315,.308,.272), region.g);
-      gravelYard *= .82 + .26 * textureNoise + .26 * soilLight;
+      float apron = smoothstep(.70, .91, region.a);
+      gravelYard *= (.72 + .26 * textureNoise + .26 * soilLight) * mix(wornGrain, stoneGrain, apron);
+      float scuff = (1. - smoothstep(.025,.19,abs(rE + .12))) * (1. - built) * (1. - region.a);
+      diffuseColor.rgb = mix(diffuseColor.rgb, worn * vec3(.82,.93,.72), scuff * .56);
       diffuseColor.rgb = mix(diffuseColor.rgb, gravelYard, smoothstep(.055,.88, region.a));
       diffuseColor.rgb *= mix(region.b, 1., .30 * built);
       `}
@@ -660,6 +670,7 @@ const roadSurfaceGlsl = (ribbon: boolean) => `
         float seam = abs(fract((rw.x + rw.y) * 5.) - .5);
         float slabs = .87 + n2 * .18 - .14 * (1. - smoothstep(.015,.065,seam)) * fine;
         vec3 path = vec3(.263,.253,.227) * (slabs + curbLip * .62);
+        ${ribbon ? '' : 'path *= mix(1., stoneGrain, .68);'}
         verge = mix(verge, path, kerb);
         asphalt *= 1. - gutter * (.13 + .32 * kerb);
         diffuseColor.rgb *= 1. - ditch * .27 * (1. - kerb) * (1. - track) * (1. - region.a);

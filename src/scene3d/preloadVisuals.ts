@@ -42,8 +42,8 @@ const modelPaths: ReadonlyArray<readonly [string, number]> = [
   ['assets/factions/union-rifleman.glb', 1525],
   ['assets/factions/tank-hull.glb', 45],
 ];
-/** The eighteen ground maps (six soils, three maps each), about 16 MB between them. */
-const GROUND_KB = 15900;
+/** Terrain, courtyard textures and the shared facade normal maps. */
+const GROUND_KB = 9400;
 
 // ---------- Progress ----------
 let doneKb = 0, totalKb = 0;

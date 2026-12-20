@@ -1,5 +1,6 @@
 import { townPaving } from './townPaving';
-import { METRE, crossHouse, patioPlan } from './villagePlans';
+import { dimensions } from './streetBuildings';
+import { METRE, brickPlan, cottagePlan, crossHouse, patioPlan } from './villagePlans';
 import type { TerrainCell } from '../game/types';
 import { SETTLEMENTS } from '../game/maps/settlements';
 import { SCHOOL_PITCH } from '../game/maps/townPlan';
@@ -126,15 +127,24 @@ export function parcelMask(terrain: TerrainCell[][] | undefined, drives: Drivewa
         const site = c.estate;
         if (site.x !== x || site.z !== z) continue;
         const cos = Math.cos(site.angle), sin = Math.sin(site.angle);
+        const { width, depth: fullDepth } = dimensions(site);
+        const depth = fullDepth * METRE / 2;
+        const bay = width * METRE / site.span;
+        const firstEntry = site.span % 2 ? 0 : bay / 2;
         stamp(site.cx, site.cz, 2.45, (i, dx, dz) => {
           const u = Math.abs(dx * cos + dz * sin), v = -dx * sin + dz * cos;
           const front = site.style === 'flats' ? .84 : 1.04;
           const edge = Math.min(site.span / 2 + .09 - u, .61 + v, front - v);
           const fill = clamp(.5 + edge * 8);
-          const contact = clamp(.5 + Math.min(site.span / 2 - .025 - u, .44 - Math.abs(v)) * 7.5);
+          const contact = clamp(1.05 + Math.min(site.span / 2 - .09 - u, depth - Math.abs(v)) * 7.5);
+          // Lawn strips and paved approaches join every stairwell to its
+          // courtyard. Preserve the shared walks already drawn across it.
+          const stair = Math.abs(u - firstEntry - bay * Math.round((u - firstEntry) / bay));
+          const approach = site.style === 'flats' ? Math.max(clamp((depth + .074 - v) * 12),
+            clamp((.15 - stair) * 13), clamp((v - .72) * 13)) : 1;
           pixels[i + 1] = Math.max(pixels[i + 1], 255 * fill);
           pixels[i + 2] = Math.min(pixels[i + 2], 255 - 51 * fill - 96 * contact);
-          pixels[i + 3] = Math.max(pixels[i + 3], fill * (site.style === 'terrace' ? 181 : 239));
+          pixels[i + 3] = Math.max(pixels[i + 3], fill * approach * (site.style === 'terrace' ? 181 : 239));
         });
         continue;
       }
@@ -145,7 +155,11 @@ export function parcelMask(terrain: TerrainCell[][] | undefined, drives: Drivewa
       const urban = towns.get(c.settlementId ?? '')?.size === 'centre';
       const cross = crossHouse(c, x, z);
       const patio = patioPlan(c, x, z);
-      const improved = !!c.settlementId;
+      const home = cross ?? (c.buildingKind === 'house' ? cottagePlan(x, z, !!c.settlementId) :
+        c.buildingKind === 'brick' ? brickPlan(x, z, !!c.settlementId) : null);
+      const width = home ? home.W * METRE / 2 : .38;
+      const halfDepth = home ? home.D * METRE / 2 : .34;
+      const centre = home ? home.zc * METRE : -.13;
       stamp(lot.x, lot.z, 1.82, (i, dx, dz) => {
         const u = Math.abs(dx * a + dz * b), v = -dx * b + dz * a;
         const edge = Math.min(lot.halfWidth - u, lot.back + v, (yard ? .47 : lot.front) - v);
@@ -154,8 +168,7 @@ export function parcelMask(terrain: TerrainCell[][] | undefined, drives: Drivewa
         const fill = clamp(.5 + edge * 10);
         const rim = clamp(1 - Math.abs(edge) * 9.5);
         // Darken the foot of the wall and the grass under a boundary fence.
-        const width = cross ? cross.W / 32 : improved ? .31 : .25;
-        const foundation = yard ? 0 : clamp(1.1 + Math.min(width - u, .34 - Math.abs(v + .13)) * 6);
+        const foundation = yard ? 0 : clamp(1.1 + Math.min(width - u, halfDepth - Math.abs(v - centre)) * 6);
         pixels[i + 2] = Math.min(pixels[i + 2], 255 - (255 - shade) * fill - 49 * rim - 76 * foundation);
         if (hard) pixels[i + 3] = Math.max(pixels[i + 3], fill * (yard ? 141 : 185));
         if (patio) {
@@ -167,9 +180,11 @@ export function parcelMask(terrain: TerrainCell[][] | undefined, drives: Drivewa
         if (!yard && !hard && (c.buildingKind === 'house' || c.buildingKind === 'brick')) {
           // A narrow path turns from the front gate to the side porch.
           const side = dx * a + dz * b;
-          const path = cross ? Math.min(Math.abs(v - .367) + Math.max(0, -side * Math.sign(cross.wing), u - .17),
-            Math.abs(side - cross.wing / 16) + Math.max(0, .26 - v, v - .36)) : Math.min(Math.abs(v - .255) + Math.max(0, -side, side - .36),
-            Math.abs(side - .36) + Math.max(0, -.10 - v, v - .255));
+          const turn = centre + halfDepth + (cross ? .2 : .08);
+          const sidePath = width + .05;
+          const path = cross ? Math.min(Math.abs(v - turn) + Math.max(0, -side * Math.sign(cross.wing), u - .17),
+            Math.abs(side - cross.wing / 16) + Math.max(0, turn - .1 - v, v - turn)) : Math.min(Math.abs(v - turn) + Math.max(0, -side, side - sidePath),
+            Math.abs(side - sidePath) + Math.max(0, centre - halfDepth + .15 - v, v - turn));
           pixels[i + 3] = Math.max(pixels[i + 3], fill * clamp(1.24 - path * 11) * 157);
         }
       });

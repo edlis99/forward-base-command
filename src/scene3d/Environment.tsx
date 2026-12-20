@@ -1,7 +1,11 @@
+import { visibleGround } from './visibleGround';
+import { instanceWindow } from './instanceWindow';
+import { metricBuildingUV, windowGlass, surfaces, finishes, type Cladding } from './buildingMaterials';
+import { buildingNormal } from './groundTextures';
 import { prepareColourMap } from './materials';
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useDistMode } from './viewLod';
-import { useLoader } from '@react-three/fiber';
+import { useFrame, useLoader } from '@react-three/fiber';
 import * as THREE from 'three';
 import { TerrainCell } from '../game/types';
 import { MapSection } from './mapSections';
@@ -11,7 +15,7 @@ import { canopyMaterial } from './canopyReveal';
 import { drivewayFor, roadEdgeAt } from './roadMaterial';
 import { houseLot } from './parcelMask';
 import { roadCell } from './groundCover';
-import { METRE, brickPlan, chimneyOf, cottagePlan, crossHouse, patioPlan } from './villagePlans';
+import { METRE, brickPlan, chimneyOf, utilityPlan, cottagePlan, crossHouse, patioPlan } from './villagePlans';
 import { streetBuilding, townSilhouette, type V3, type Finish, type Shape } from './streetBuildings';
 import { courtyard, gardenSeating } from './courtyards';
 
@@ -56,12 +60,11 @@ function roofGeometry(shape: 'gable' | 'slope' | 'hip' | 'spire'): THREE.BufferG
 }
 
 /**
- * The concrete map is a warm sandstone tan, which turned every plastered wall
- * and fieldstone brown. Plaster and stone use a neutral grey copy instead, so
- * a part's own colour (white, cream, grey stone) shows through its texture.
+ * Use the grain of scanned boards and concrete as a neutral base for
+ * paint. Otherwise multiplying brown wood by the paint turns it black.
  */
 const neutralCopies = new WeakMap<THREE.Texture, THREE.Texture>();
-function neutralTexture(source: THREE.Texture): THREE.Texture {
+function neutralTexture(source: THREE.Texture, grain = .75): THREE.Texture {
   const cached = neutralCopies.get(source);
   if (cached) return cached;
   const image = source.image as CanvasImageSource | undefined, size = 512;
@@ -77,7 +80,7 @@ function neutralTexture(source: THREE.Texture): THREE.Texture {
   const mean = sum / (size * size);
   for (let i = 0; i < px.length; i += 4) {
     const l = .3 * px[i] + .59 * px[i + 1] + .11 * px[i + 2];
-    px[i] = px[i + 1] = px[i + 2] = Math.max(0, Math.min(255, 228 + (l - mean) * .75));
+    px[i] = px[i + 1] = px[i + 2] = Math.max(0, Math.min(255, 225 + (l - mean) * grain));
   }
   ctx.putImageData(data, 0, 0);
   const texture = new THREE.CanvasTexture(canvas);
@@ -87,22 +90,27 @@ function neutralTexture(source: THREE.Texture): THREE.Texture {
 }
 /** How far a textured part's colour is washed towards white (the texture carries the colour). */
 const TINT_WASH: Partial<Record<Finish, number>> = {
-  plaster: 0, weathered: .36, timber: .33, brick: .34, clay: .48, metal: .43, slate: .39,
+  plaster: 0, weathered: 0, timber: .045, brick: .6, clay: .66, metal: .31, slate: .43,
 };
 
 /** All props are batched by geometry, with per-instance material colours. */
-function Batch({ shape, parts, count = parts.length, shadows = true, canopy = false, texture, wash = .62 }: { shape: Shape; parts: Part[]; count?: number; shadows?: boolean; canopy?: boolean; texture?: THREE.Texture; wash?: number }) {
+function Batch({ shape, parts, count = parts.length, shadows = true, canopy = false, texture, finish, wash = .62 }: { finish?: Finish; shape: Shape; parts: Part[]; count?: number; shadows?: boolean; canopy?: boolean; texture?: THREE.Texture; wash?: number }) {
   const ref = useRef<THREE.InstancedMesh>(null);
+  const compact = useRef<ReturnType<typeof instanceWindow>>();
+  useFrame(() => { compact.current?.(visibleGround.frustum, count); });
   const canopyMat = useMemo(() => (canopy ? canopyMaterial() : undefined), [canopy]);
   useEffect(() => () => canopyMat?.dispose(), [canopyMat]);
-  const roof = useMemo(() => {
-    if (!ROOF_SHAPES.has(shape)) return;
-    const geo = roofGeometry(shape as 'gable');
-    const uv = geo.getAttribute('uv');
-    // Keep individual tiles and corrugations small next to a real window.
-    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 2.8, uv.getY(i) * 1.65);
-    return geo;
-  }, [shape]);
+  const roof = useMemo(() => ROOF_SHAPES.has(shape) ? roofGeometry(shape as 'gable') : undefined, [shape]);
+  const finishProps = useMemo(() => {
+    if (!finish || finish === 'plain') return {};
+    if (finish === 'glass') return { onBeforeCompile: windowGlass, customProgramCacheKey: () => 'glazing' };
+    return {
+      normalMap: buildingNormal(finish),
+      normalScale: new THREE.Vector2().setScalar(finish === 'plaster' ? .4 : .78),
+      onBeforeCompile: (shader: THREE.WebGLProgramParametersWithUniforms) => metricBuildingUV(shader, finish, !!roof),
+      customProgramCacheKey: () => roof ? 'pitched-uv' : 'wall-uv',
+    };
+  }, [finish, roof]);
   useEffect(() => () => roof?.dispose(), [roof]);
   useLayoutEffect(() => {
     if (!ref.current) return;
@@ -119,9 +127,10 @@ function Batch({ shape, parts, count = parts.length, shadows = true, canopy = fa
     // Bounds must always cover the full batch, including when first seen from afar.
     ref.current.count = parts.length;
     ref.current.computeBoundingSphere();
+    compact.current = parts.length >= 96 ? instanceWindow(ref.current) : undefined;
   }, [parts, texture, wash]);
   useLayoutEffect(() => {
-    if (ref.current) ref.current.count = count;
+    if (ref.current && !compact.current) ref.current.count = count;
   }, [count, parts, texture, wash]);
   if (!parts.length) return null;
   return <instancedMesh ref={ref} args={[undefined, undefined, parts.length]} visible={count > 0} castShadow={shadows} receiveShadow raycast={() => null}>
@@ -131,24 +140,24 @@ function Batch({ shape, parts, count = parts.length, shadows = true, canopy = fa
     {shape === 'cylinder' && <cylinderGeometry args={[0.5, 0.5, 1, 10]} />}
     {roof && <primitive object={roof} attach="geometry" />}
     {canopyMat ? <primitive object={canopyMat} attach="material" />
-      : <meshStandardMaterial map={texture ?? null} roughness={texture ? .9 : .92}
+      : <meshStandardMaterial {...finishProps} map={texture ?? null} roughness={finish === 'glass' ? .31 : finish === 'metal' ? .63 : .89}
           side={shape === 'slope' ? THREE.DoubleSide : THREE.FrontSide} />}
   </instancedMesh>;
 }
 /** Largest size (m) a piece needs for its batch to stay drawn from far out. */
 const FAR_MIN_SIZE = 1.5;
+const claddingPaths = finishes.map(f => `${import.meta.env.BASE_URL}assets/buildings/${surfaces[f]}.jpg`);
 /** Textures are cached by useLoader: all visible settlements reuse the same 1K maps. */
 function BuildingBatches({ parts }: { parts: Parts }) {
-  const images = useLoader(THREE.TextureLoader, [
-    '/assets/buildings/wood_siding.jpg', '/assets/buildings/wood_weathered.jpg',
-    '/assets/buildings/brick_red.jpg', '/assets/buildings/concrete.jpg',
-    '/assets/buildings/roof_clay.jpg', '/assets/buildings/roof_slate.jpg',
-    '/assets/buildings/roof_corrugated.jpg',
-  ]);
+  const images = useLoader(THREE.TextureLoader, claddingPaths);
   const textures = useMemo(() => {
-    images.forEach(t => prepareColourMap(t, true, 4));
-    return { timber: images[0], weathered: images[1], brick: images[2], plaster: neutralTexture(images[3]),
-      clay: images[4], slate: images[5], metal: images[6] } as Record<Exclude<Finish, 'plain'>, THREE.Texture>;
+    const maps = {} as Record<Cladding, THREE.Texture>;
+    finishes.forEach((f, index) => {
+      prepareColourMap(images[index], true, 4);
+      maps[f] = f === 'plaster' ? neutralTexture(images[index]) :
+        f === 'timber' || f === 'weathered' ? neutralTexture(images[index], 1.82) : images[index];
+    });
+    return maps;
   }, [images]);
   const groups = useMemo(() => {
     const grouped: { key: string; shape: Shape; finish: Finish; items: Part[]; overview: number; near?: number }[] = [];
@@ -187,8 +196,8 @@ function BuildingBatches({ parts }: { parts: Parts }) {
   // Far out the sun's shadow map is too coarse for prop shadows, and each
   // casting batch costs a second draw call in the shadow pass.
   return <group>{groups.map(g => <Batch key={g.key} shape={g.shape} parts={g.items} count={distant ? g.overview : g.near}
-    shadows={!distant}
-    texture={g.finish === 'plain' ? undefined : textures[g.finish]} wash={TINT_WASH[g.finish]} />)}</group>;
+    shadows={!distant && g.finish !== 'glass'} finish={g.finish}
+    texture={g.finish === 'plain' || g.finish === 'glass' ? undefined : textures[g.finish]} wash={TINT_WASH[g.finish]} />)}</group>;
 }
 function Batches({ parts, canopy = false }: { parts: Parts; canopy?: boolean }) {
   // With canopy on, leaf shapes (crowns, cones) thin out above your troops; trunks stay solid.
@@ -262,7 +271,7 @@ export function Woodland({ terrain, section }: { terrain: TerrainCell[][]; secti
 }
 
 const GLASS = '#2e3c40', STONE = '#8b867b', DARK = '#3d3a35';
-const WOOD = ['#886c50', '#785f47', '#997b58', '#899079', '#7d8a89', '#b1a184', '#9b755a', '#c0b295'];
+const WOOD = ['#a07554', '#83644e', '#b38b57', '#7d8d73', '#789194', '#baa77b', '#a36250', '#c0b295'];
 const PLASTER = ['#d3c9b6', '#e1d6c1', '#c3bcae', '#bcbbae', '#ddd7cc', '#d8c89e'];
 const BRICK = ['#a15e48', '#9b533d', '#b07456', '#8e5545', '#cfc6b4'];
 const ROOF = ['#545959', '#656661', '#824e3f', '#7c5146', '#545c62', '#675e54'];
@@ -297,11 +306,19 @@ export function RuralBuildingsAndProps({ terrain, section }: { terrain: TerrainC
           s: [s[0] * METRE, s[1] * METRE, s[2] * METRE], r: [r[0], -angle + r[1], r[2]], color, finish,
           silhouette: townBuilding ? townSilhouette(shape, s) : undefined });
       };
-      if (cell.estate) { streetBuilding(cell.estate, put); continue; }
+      const ground = (u: number, v: number) =>
+        (groundHeightAt(terrain, cx + METRE * (cos * u - sin * v), cz + METRE * (sin * u + cos * v)) - y) / METRE;
+      if (cell.estate) {
+        streetBuilding(cell.estate, put, (u, v) => {
+          const wx = cx + METRE * (cos * u - sin * v), wz = cz + METRE * (sin * u + cos * v);
+          const plot = terrain[Math.floor(wz)]?.[Math.floor(wx)];
+          if (plot?.publicSpace === 'parking' || plot?.roadName || (plot?.estate && plot.estate !== cell.estate)) return;
+          return ground(u, v);
+        });
+        continue;
+      }
       const patio = patioPlan(cell, x, z);
       if (cell.publicSpace || patio) {
-        const ground = (u: number, v: number) =>
-          (groundHeightAt(terrain, cx + METRE * (cos * u - sin * v), cz + METRE * (sin * u + cos * v)) - y) / METRE;
         if (cell.publicSpace) courtyard(cell.publicSpace, x, z, put, ground);
         else if (patio) gardenSeating(patio, put, ground);
         continue;
@@ -315,7 +332,7 @@ export function RuralBuildingsAndProps({ terrain, section }: { terrain: TerrainC
         const size = (a: number, hh: number, t: number): V3 => axis === 'x' ? [t, hh, a] : [a, hh, t];
         const yc = sill + h / 2;
         let [px, pz] = at(.03, along); put('box', [px, yc, pz], size(w + .2, h + .2, .08), frame);
-        [px, pz] = at(.06, along); put('box', [px, yc, pz], size(w, h, .04), GLASS);
+        [px, pz] = at(.06, along); put('box', [px, yc, pz], size(w, h, .04), GLASS, 'glass');
         if (simple) return;
         [px, pz] = at(.085, along);
         put('box', [px, yc, pz], size(.07, h, .02), frame);
@@ -451,7 +468,7 @@ export function RuralBuildingsAndProps({ terrain, section }: { terrain: TerrainC
         // to the drive. Skip fragments near a corner or the next house.
         const drive = drivewayFor(terrain, cell);
         const lot = houseLot(cell, x, z, drive);
-        if (drive && (kind === 'house' || kind === 'brick') && lot.front > .36 && r4 < .82) {
+        if (drive && (kind === 'house' || kind === 'brick') && lot.front > .36 && r4 < .82 && (!cross || lot.front > .42)) {
           const rail = r3 < .37 ? '#81745e' : r3 < .72 ? '#ada18a' : '#71837c';
           const gate = lot.gateX / METRE, half = lot.halfWidth / METRE;
           const front = lot.front / METRE;
@@ -485,7 +502,7 @@ export function RuralBuildingsAndProps({ terrain, section }: { terrain: TerrainC
         // One parked estate car in a few of the hard-surfaced forecourts.
         // Reuse the box batches, with no separate assets or physics bodies.
         if (drive && (kind === 'block' || kind === 'civic' || kind === 'workshop') && lot.front > .57 && r1 > .22) {
-          const px = r2 > .5 ? 4.12 : -4.12, pz = 6.05;
+          const px = r2 > .5 ? 4.12 : -4.12, pz = 6.65;
           const sx = cx + METRE * (cos * px - sin * pz), sz = cz + METRE * (sin * px + cos * pz);
           if (roadEdgeAt(sx, sz) < -.32 && terrain[Math.floor(sz)]?.[Math.floor(sx)]?.type !== 'water') {
             const base = (groundHeightAt(terrain, sx, sz) - y) / METRE;
@@ -529,7 +546,7 @@ export function RuralBuildingsAndProps({ terrain, section }: { terrain: TerrainC
           chimney(flue.lx, flue.lz, top, flue.top);
         } else if (kind === 'block') {
           // Soviet-era three- or four-storey block of flats with a flat roof and balconies.
-          const floors = 3 + (r1 > .5 ? 1 : 0), FH = 2.9, W = 14.4, D = 10.2, zc = -2.4, P = .8, H = floors * FH;
+          const floors = 3 + (r1 > .5 ? 1 : 0), FH = 3.08, W = 14.4, D = 11.6, zc = -1.97, P = .8, H = floors * FH;
           plinth(W, D, zc, P, '#77746c');
           put('box', [0, P + H / 2, zc], [W, H, D], pick(PLASTER, r2), 'plaster');
           put('box', [0, P + H + .2, zc], [W + .2, .4, D + .2], '#5d5f5c');
@@ -551,7 +568,7 @@ export function RuralBuildingsAndProps({ terrain, section }: { terrain: TerrainC
           put('box', [-1.65, P + 2.65, zc + D / 2 + .75], [2.6, .16, 1.5], '#8f8c84');
         } else if (kind === 'civic') {
           // Interwar school or district office: two storeys under a hipped roof, columned porch.
-          const W = 14.6, D = 9.6, zc = -2.6, P = .8, E = 6.6, front = zc + D / 2;
+          const W = 14.6, D = 11.2, zc = -1.85, P = .8, E = 6.6, front = zc + D / 2;
           plinth(W, D, zc, P);
           put('box', [0, P + E / 2, zc], [W, E, D], pick(PLASTER, r1), 'plaster');
           put('box', [0, P + 3.3, zc], [W + .12, .22, D + .12], '#e3dccb');
@@ -607,26 +624,26 @@ export function RuralBuildingsAndProps({ terrain, section }: { terrain: TerrainC
         } else if (kind === 'barn') {
           // Threshing barn / cowshed behind the house: long, fieldstone below,
           // weathered boards above, a big double door and a steep roof.
-          const W = 11.6 + r2 * 2, D = 7.2 + r1 * .8, zc = -1.8, E = 3.0, front = zc + D / 2;
+          const { W, D, zc, E } = utilityPlan(true, x, z), front = zc + D / 2;
           put('box', [0, .1, zc], [W + .2, .9, D + .2], STONE, 'plaster');
           put('box', [0, .45, zc], [W, .9, D], '#8a8476', 'plaster');
           put('box', [0, .9 + (E - .9) / 2, zc], [W, E - .9, D], pick(WOOD, r3), 'weathered');
           pitched(W, D, zc, E, .8, pick(WOOD, r3), 'weathered', roofColor, r3 < .4 ? 'slate' : 'metal', true);
           const dx = -W * .12;
-          put('box', [dx, 1.4, front + .05], [3.2, 2.7, .08], '#5a4a38', 'weathered');
-          put('box', [dx, 1.4, front + .1], [.08, 2.7, .03], '#2f2a24');
-          for (const s of [-1, 1]) put('box', [dx + s * .8, 1.4, front + .11], [1.9, .12, .03], '#8f7a5d', 'plain', [0, 0, s * .9]);
+          put('box', [dx, 1.85, front + .05], [4.1, 3.6, .08], '#5a4a38', 'weathered');
+          put('box', [dx, 1.85, front + .1], [.08, 3.6, .03], '#2f2a24');
+          for (const s of [-1, 1]) put('box', [dx + s * 1, 1.85, front + .11], [2.78, .12, .03], '#8f7a5d', 'plain', [0, 0, s * .9]);
           put('box', [W * .3, 1.0, front + .05], [.95, 1.9, .07], '#5a4a38', 'weathered');
           for (const s of [-1, 1]) put('box', [s * W / 2 + s * .03, E + .9, zc], [.06, .6, 1.2], '#2f2a24');
         } else if (kind === 'workshop') {
           // Collective-farm workshop / machine shed: tall walls, low metal roof, sectional door.
-          const W = 11.6, D = 8.8, zc = -2.2, P = .35, E = 4.0 + r1 * .5, front = zc + D / 2;
+          const { W, D, zc, E } = utilityPlan(false, x, z), P = .35, front = zc + D / 2;
           const clad = r2 > .62;
           const wall = clad ? '#7f8a80' : pick(PLASTER, r2);
           plinth(W, D, zc, P, '#77746c');
           put('box', [0, P + E / 2, zc], [W, E, D], wall, clad ? 'metal' : 'plaster');
           pitched(W, D, zc, P + E, .26, wall, clad ? 'metal' : 'plaster', '#767978', 'metal', true);
-          put('box', [-W * .18, P + 1.7, front + .05], [3.6, 3.4, .1], '#62706f', 'metal');
+          put('box', [-W * .18, P + 2.13, front + .05], [4.55, 4.26, .1], '#62706f', 'metal');
           doorOn('z', 1, front, W * .3, P, .95, 2.1, '#4c5351', '#8c877c');
           for (const along of [W * .14, W * .36]) windowOn('z', 1, front, along, P + 2.6, 1.2, .7, '#c9c6bb', undefined, true);
           for (const along of [zc - 2.4, zc, zc + 2.4]) windowOn('x', -1, -W / 2, along, P + 2.4, 1.3, .8, '#c9c6bb', undefined, true);
@@ -639,7 +656,7 @@ export function RuralBuildingsAndProps({ terrain, section }: { terrain: TerrainC
           // facing the yard and a chimney through the ridge. Churches use the
           // same nave with a plastered finish and add a tower.
           const church = kind === 'church';
-          const plan = church ? { W: 9.2, D: 13.6, zc: -2.6, P: .7, E: 6.2, pitch: .84 } : cottagePlan(x, z, local);
+          const plan = church ? { W: 9.2, D: 13.6, zc: -2.6, P: .7, E: 7.7, pitch: .84 } : cottagePlan(x, z, local);
           const { W, D, zc, P, E } = plan, front = zc + D / 2;
           const wall = church ? '#ddd6c6' : r3 < .3 && town?.wall ? town.wall : pick(WOOD, r1);
           const wallFinish: Finish = church ? 'plaster' : r1 < .65 ? 'timber' : 'weathered';
@@ -650,7 +667,7 @@ export function RuralBuildingsAndProps({ terrain, section }: { terrain: TerrainC
           if (church) {
             for (const s of [-1, 1]) for (let i = 0; i < 3; i++) windowOn('x', s, s * W / 2, zc - 3.6 + i * 3.4, P + 1.6, 1.1, 2.8, '#e8e2d4', undefined, true);
             // Tower over the street front, with a belfry and a spire.
-            const tz = front - 2.0, TH = 16.5;
+            const tz = front - 2.0, TH = 18.8;
             put('box', [0, TH / 2, tz], [4.4, TH, 4.4], '#e2dccd', 'plaster');
             put('box', [0, TH + .15, tz], [4.9, .3, 4.9], '#cfc8b8');
             for (const [nx, nz] of [[0, 1], [0, -1], [1, 0], [-1, 0]]) {
@@ -663,14 +680,14 @@ export function RuralBuildingsAndProps({ terrain, section }: { terrain: TerrainC
             windowOn('z', 1, tz + 2.2, 0, 8.5, .9, 1.8, '#e8e2d4', undefined, true);
           } else {
             // Street gable: two shuttered windows below, a small attic window above.
-            for (const s of [-1, 1]) windowOn('z', 1, front, s * W * .24, P + .8, .9, 1.15, frame, shutter);
+            for (const s of [-1, 1]) windowOn('z', 1, front, s * W * .24, P + .88, 1.24, 1.47, frame, shutter);
             windowOn('z', 1, front, 0, P + E + .55, .6, .75, frame);
             for (const s of [-1, 1]) {
-              windowOn('x', s, s * W / 2, front - 1.9, P + .8, .9, 1.15, frame, s < 0 ? shutter : undefined);
-              windowOn('x', s, s * W / 2, front - 4.3, P + .8, .9, 1.15, frame);
+              windowOn('x', s, s * W / 2, front - 1.9, P + .88, 1.19, 1.45, frame, s < 0 ? shutter : undefined);
+              windowOn('x', s, s * W / 2, front - 4.3, P + .88, 1.19, 1.45, frame);
             }
-            if (D > 10.2) windowOn('x', -1, -W / 2, zc - D / 2 + 1.6, P + .8, .9, 1.15, frame);
-            windowOn('z', -1, zc - D / 2, 0, P + .8, .9, 1.15, frame, undefined, true);
+            if (D > 10.2) windowOn('x', -1, -W / 2, zc - D / 2 + 1.6, P + .88, 1.19, 1.45, frame);
+            windowOn('z', -1, zc - D / 2, 0, P + .88, 1.19, 1.45, frame, undefined, true);
             // Side door under a small gabled porch, facing the yard.
             const zd = zc - D / 2 + 2.3;
             doorOn('x', 1, W / 2, zd, P, 1.0, 2.0, '#5b4a3a', frame);

@@ -2,7 +2,7 @@ import type { StreetSite } from '../game/maps/townPlan';
 import { hash2 } from './terrainHeight';
 
 export type V3 = [number, number, number];
-export type Finish = 'plain' | 'timber' | 'weathered' | 'brick' | 'plaster' | 'clay' | 'slate' | 'metal';
+export type Finish = 'plain' | 'glass' | 'timber' | 'weathered' | 'brick' | 'plaster' | 'clay' | 'slate' | 'metal';
 export type Shape = 'box' | 'crown' | 'cone' | 'cylinder' | 'gable' | 'slope' | 'hip' | 'spire';
 export type Put = (shape: Shape, position: V3, size: V3, color: string, finish?: Finish, rotation?: V3) => void;
 
@@ -18,18 +18,19 @@ export const STOREY = 3.08;
 export function townSilhouette(shape: Shape, [w, h, d]: V3) {
   if (shape === 'cone' || shape === 'cylinder') return w > 3;
   if (shape === 'gable' || shape === 'hip' || shape === 'slope' || shape === 'spire') return true;
-  return shape === 'box' && Math.min(w, d) > 2 && (h > 1 || Math.max(w, d) > 7);
+  return shape === 'box' && ((Math.min(w, d) > 2 && (h > 1 || Math.max(w, d) > 7)) ||
+    (h > 8 && Math.max(w, d) >= 1.5));
 }
 
 export function dimensions(site: StreetSite) {
   const width = site.span * 16 - (site.style === 'terrace' ? 2.6 : 3.8);
-  const depth = site.style === 'flats' ? 11.6 : site.style === 'school' ? 12 : 10.4;
+  const depth = site.style === 'flats' ? 13.48 : site.style === 'school' ? 13 : site.style === 'works' ? 12.95 : 11.94;
   return { width, depth };
 }
 
 /** A row is a single mesh assembly across all its simulation cells.
  * Local x follows the street, +z looks towards the entrances. */
-export function streetBuilding(site: StreetSite, put: Put) {
+export function streetBuilding(site: StreetSite, put: Put, plantingHeight?: (u: number, v: number) => number | undefined) {
   const { width: w, depth: d } = dimensions(site);
   const { style, floors, span, x, z } = site;
   const seed = (x * 73 + z * 31) % 97;
@@ -43,16 +44,17 @@ export function streetBuilding(site: StreetSite, put: Put) {
   };
   const window = (px: number, y: number, side: number, width: number, height: number, color: string) => {
     box(px, y, side * (front + .045), width + .24, height + .22, .13, frame);
-    box(px, y, side * (front + .122), width, height, .045, color);
+    box(px, y, side * (front + .122), width, height, .045, color, 'glass');
     if (width > 1.65) box(px, y, side * (front + .158), .09, height, .04, frame);
   };
-  const entrance = (px: number, color: string) => {
-    box(px, base + 1.1, front + .12, 1.94, DOOR_HEIGHT + .18, .24, frame);
-    box(px, base + DOOR_HEIGHT / 2, front + .26, 1.62, DOOR_HEIGHT, .16, color);
-    box(px, base + 1.46, front + .35, 1.32, .92, .05, '#263a42');
+  const entrance = (px: number, color: string, offset = 0) => {
+    const face = front + offset;
+    box(px, base + 1.1, face + .12, 1.94, DOOR_HEIGHT + .18, .24, frame);
+    box(px, base + DOOR_HEIGHT / 2, face + .26, 1.62, DOOR_HEIGHT, .16, color);
+    box(px, base + 1.46, face + .35, 1.32, .92, .05, '#263a42');
     for (let i = 0; i < 3; i++)
-      box(px, base * (3 - i) / 6, front + .52 + .42 * i, 2.65, (3 - i) * base / 3, .48, plinth);
-    box(px, base + 2.52, front + .95, 3.1, .2, 1.98, '#535e5e');
+      box(px, base * (3 - i) / 6, face + .52 + .42 * i, 2.65, (3 - i) * base / 3, .48, plinth);
+    box(px, base + 2.52, face + .95, 3.1, .2, 1.98, '#535e5e');
   };
   // Deep foundations meet the terrain at both ends of a sloping street.
   box(0, (base - 1.6) / 2, 0, w + .22, base + 1.6, d + .22, plinth, 'plaster');
@@ -120,7 +122,12 @@ export function streetBuilding(site: StreetSite, put: Put) {
     box(0, base + height / 2, 0, w, height, d, tint, 'plaster');
     // The lower brick walk-ups have a hipped metal roof. Taller blocks
     // keep their parapets and individual stairwell roof huts.
-    const pitched = floors === 3;
+    const pitched = floors === 3, tall = floors >= 6;
+    if (!pitched) {
+      // Raised membrane seams follow the long axis. Keep the two outer
+      // parapets bright so a roof is readable against the street below.
+      for (let k = -2; k <= 2; k++) box(0, top + .276, k * 2.4, w - .36, .038, .074, '#797c76');
+    }
     for (let f = 1; f < floors; f++) box(0, base + f * STOREY, 0, w + .14, .12, d + .12, '#a7a497');
     box(0, top + .1, 0, w + .38, .32, d + .38, '#5d6464', 'plaster');
     if (pitched) {
@@ -133,28 +140,60 @@ export function streetBuilding(site: StreetSite, put: Put) {
       for (let f = 0; f < floors; f++) for (const end of [-1, 1]) {
         const y = base + f * STOREY + 1.58;
         box(s * (w / 2 + .05), y, end * 3.94, .16, 1.61, 1.36, frame);
-        box(s * (w / 2 + .15), y, end * 3.94, .06, 1.39, 1.15, glass(end, f));
+        box(s * (w / 2 + .15), y, end * 3.94, .06, 1.39, 1.15, glass(end, f), 'glass');
       }
     }
     for (let j = 0; j < sections; j++) {
       const px = (j - (sections - 1) / 2) * bay, tone = accents[(seed + j) % accents.length];
-      box(px, base + height / 2, front + .17, 3.35, height, .4, accent, 'plaster');
+      // Deep stair towers and continuous window reveals break up blank end walls.
+      const recess = tall ? .82 : .37;
+      box(px, base + height / 2, front + recess / 2, 3.35, height, recess, accent, 'plaster');
+      if (tall) {
+        box(px, top + .2, front + .17, 3.68, .47, 1.72, frame);
+        box(px, base + height / 2 + 1.32, front + recess, 2.12, height - 2.64, .11, '#3f4b51');
+        for (const sign of [-1, 1]) {
+          box(px + sign * 1.25, base + height / 2, front + recess, .27, height, .28, frame);
+          box(px + sign * 1.88, base + height / 2, -front, 2.63, height, .075, '#817e74');
+        }
+      }
       if (pitched) {
         box(px, top + 2.62, -.85, 1.44, 2.76, .93, '#9c836d','brick');
         box(px, top + 4.1, -.85, 1.68, .21, 1.15, '#605d58');
       } else {
-        box(px, top + .95, 2.7, 3.9, 1.5, 3.4, tint, 'plaster');
-        box(px, top + 1.77, 2.7, 4.25, .21, 3.8, '#454b4d');
+        const penthouse = tall ? 2.16 : 1.5;
+        box(px, top + .2 + penthouse / 2, 2.7, 3.9, penthouse, 3.4, tint, 'plaster');
+        box(px, top + .3 + penthouse / 2, .95, 1.08, penthouse - .19, .14, '#4d5352', 'metal');
+        if (tall) {
+          box(px + 1.28, top + 3.63, 2.9, .084, 2.92, .084, '#55564d');
+          for (const sign of [-1, 1]) box(px + 1.28, top + 4.42 + sign * .32, 2.9, 1.42, .08, .08, '#797c76');
+        }
+        box(px, top + .27 + penthouse, 2.7, 4.25, .21, 3.8, '#454b4d');
         box(px, top + .30, -.15, 1.64, .1, 3.05, '#74766d');
       }
       if (!pitched) for (const s of [-1, 1]) {
         box(px + s * 4.3, top + .69, -2.55, .81, .93, 1.56, '#99938a');
         box(px + s * 4.3, top + 1.19, -2.55, 1.04, .16, 1.72, '#444b47');
       }
-      entrance(px, '#495b55');
+      entrance(px, '#495b55', recess);
+      // Plant short runs of shrubs below the windows. Leave the stair
+      // approach, driveways and adjacent parking spaces clear.
+      if (plantingHeight) for (const sign of [-1, 1]) {
+        if (hash2(x + j * 7, z + sign * 11) < .24) continue;
+        for (let k = 0; k < 3; k++) {
+          const h = hash2(z + k * 31, x + sign * 17 + j);
+          const u = px + sign * (3 + k * 1.53), v = front + 1.68 + h * .63;
+          const y = plantingHeight(u, v);
+          if (y === undefined) continue;
+          put('crown', [u, y + .34 + h * .19, v], [1.73 + h * .65, .96 + h * .59, 1.56 + h * .48],
+            h < .34 ? '#505d32' : h < .73 ? '#63783e' : '#40562e');
+        }
+      }
       for (let f = 0; f < floors; f++) {
         const floor = base + f * STOREY, cy = floor + 1.62;
-        if (f) box(px, floor + .34, front + .405, 1.6, 1.75, .12, '#45565b');
+        if (f) {
+          box(px, floor + .34, front + recess + .07, 1.76, 1.75, .12, glass(j, f), 'glass');
+          if (tall) box(px, floor + 1.34, front + recess + .08, 2.25, .26, .21, sill);
+        }
         for (const s of [-1, 1]) {
           window(px + s * 2.96, cy, 1, 1.67, 1.48, glass(j + s, f));
           window(px + s * 5.34, cy, 1, 1.88, 1.54, glass(4 * j + s, f));
@@ -169,6 +208,16 @@ export function streetBuilding(site: StreetSite, put: Put) {
           box(bx, floor + .62, side * (front + 1.54), 3.55, 1.03, .17, f % 3 === 0 ? tint : tone);
           box(bx, floor + 1.18, side * (front + 1.54), 3.68, .10, .22, frame);
           for (const s of [-1, 1]) box(bx + s * 1.72, floor + .63, side * (front + .78), .14, 1.08, 1.48, sill);
+          // Some residents have enclosed their balconies with sliding glass.
+          if (f && hash2(x + f * 7, z + side * 13 + j) > .52) {
+            box(bx, floor + 2.08, side * (front + 1.47), 3.48, 1.76, .12, glass(j + side, f), 'glass');
+            for (const k of [-.59, .59]) box(bx + k, floor + 2.08, side * (front + 1.56), .084, 1.76, .1, frame);
+          } else if (hash2(x + side * 11 + f, z + 19 * j) > .61) {
+            const u = bx + side * .47, v = side * (front + 1.74);
+            box(u, floor + 1.03, v, 1.86, .32, .35, '#81533e');
+            box(u, floor + 1.29, v, 1.94, .29, .41, '#4d663a');
+            for (const s of [-1, 1]) box(u + s * .49, floor + 1.44, v, .54, .12, .32, f % 2 ? '#a85648' : '#d3ac74');
+          }
           if (f === floors - 1) box(bx, top, side * (front + .8), 3.7, .19, 1.78, '#999c97');
         }
       }
@@ -185,9 +234,15 @@ export function streetBuilding(site: StreetSite, put: Put) {
     const h = (school ? 3.72 : shop ? 3.43 : 3.08) * floors + (n % 3) * .27, top = base + h;
     box(px, base + h / 2, 0, width - .03, h, d, wall, 'plaster');
     box(px, top - .16, 0, width, .32, d + .31, frame);
-    box(px, base + h / 2, 0, width, .18, d + .24, '#eee5d3');
+    const levels = Array.from({ length: floors }, (_, i) => base + h * (i + .5) / floors);
+    for (let f = 1; f < floors; f++) box(px, base + h * f / floors, 0, width, .18, d + .24, '#eee5d3');
     const rise = school ? 3.5 : 2.75 + .38 * (n % 3);
     const roof = roofs[n % roofs.length];
+    // Downpipes at the party wall, with a matching gutter at each eave.
+    for (const side of [-1, 1]) {
+      box(px, top - .24, side * (front + .44), width, .21, .22, '#646962');
+      box(px - width / 2 + .29, top / 2, side * (front + .17), .15, top, .19, '#70746f');
+    }
     if (school) put('hip', [px, top, 0], [d + 1, rise, width + .92], roof, 'slate', [0, Math.PI / 2, 0]);
     else {
       put('gable', [px, top, 0], [d, rise, width], wall, 'plaster', [0, Math.PI / 2, 0]);
@@ -199,18 +254,18 @@ export function streetBuilding(site: StreetSite, put: Put) {
     if (j === 0 || j === units - 1) {
       for (const sign of [-1, 1]) {
         if ((sign === -1 && j !== 0) || (sign === 1 && j !== units - 1)) continue;
-        for (const yy of [base + h * .25, base + h * .75]) for (const side of [-1, 1]) {
+        for (const yy of levels) for (const side of [-1, 1]) {
           box(sign * (w * .5 + .04), yy, side * 2.3, .15, 1.72, 1.62, frame);
-          box(sign * (w * .5 + .14), yy, side * 2.3, .09, 1.51, 1.39, glass(j + sign, side));
+          box(sign * (w * .5 + .14), yy, side * 2.3, .09, 1.51, 1.39, glass(j + sign, side), 'glass');
         }
       }
     }
     const bays = school ? 13 : 3;
     for (let i = 0; i < bays; i++) {
       const along = px + (i - (bays - 1) / 2) * width / bays;
-      window(along, base + h * .75, 1, school ? 2 : 1.46, 1.66, glass(i, n));
+      for (let f = 1; f < floors; f++) window(along, levels[f], 1, school ? 2 : 1.46, 1.66, glass(i, n + f));
       if (i !== Math.floor(bays / 2)) {
-        window(along, base + h * .25, 1, shop ? width / bays - .5 : 1.66, shop ? 2.38 : 1.66, glass(n, i));
+        window(along, levels[0], 1, shop ? width / bays - .5 : 1.66, shop ? 2.38 : 1.66, glass(n, i));
         if (shop) {
           const size = width / bays;
           put('box', [along, base + 2.86, front + .91], [size, .14, 1.97], paint, 'plain', [.3, 0, 0]);
@@ -219,7 +274,7 @@ export function streetBuilding(site: StreetSite, put: Put) {
             [size * .105, .055, 1.98], frame, 'plain', [.3, 0, 0]);
         }
       }
-      for (const f of [.25, .75]) window(along, base + h * f, -1, 1.68, 1.6, glass(i, n + 4));
+      for (let f = 0; f < floors; f++) window(along, levels[f], -1, 1.68, 1.6, glass(i, n + 4 + f));
     }
     entrance(px, paint);
     if (school) {

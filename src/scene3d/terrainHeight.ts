@@ -42,10 +42,10 @@ export const WATER_DEPTH = 0.42;
 
 /**
  * How far (cells) a water sheet runs on past the board's edge. The sheet floats WATER_DEPTH above its bed, so where it
- * ended at the edge, seen from above at a slant, a strip of bed (WATER_DEPTH / tan 57°, about a quarter of a cell) showed
+ * ended at the edge, seen from above at a slant, a strip of bed (WATER_DEPTH / tan 30°, about three quarters of a cell) showed
  * between it and the ground beyond: a brown line across the water. The ground beyond carries the water on (painted).
  */
-export const EDGE_SPILL = .5;
+export const EDGE_SPILL = .92;
 
 /** A coordinate of a water sheet's vertex, the board's boundary pushed out by EDGE_SPILL (`size`: the board's size on that axis). */
 export const spillPast = (v: number, size: number) => v <= 0 ? -EDGE_SPILL : v >= size ? size + EDGE_SPILL : v;

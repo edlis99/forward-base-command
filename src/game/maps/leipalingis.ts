@@ -867,6 +867,12 @@ export function buildLeipalingis(grid: TerrainCell[][], rand: () => number, set:
       const bound = inRow ? .06 : .14;
       c.buildingOffset = offset.map(n => Math.max(-bound, Math.min(bound, n))) as [number, number];
     }
+    // Set the two diagonal Seirijai homes back from the projecting
+    // corners of the school and the shop facing the square.
+    if (designed && town?.id === 'seirijai' && ((x === 224 && y === 46) || (x === 232 && y === 52))) {
+      const [dx, dz] = c.buildingOffset ?? [0, 0];
+      c.buildingOffset = [dx + (x === 232 ? .132 : 0), dz + (x === 232 ? .025 : .09)];
+    }
     c.buildingKind = designed ? designedKind(town, x, y) : town?.id === 'didziasalis' && deterministic(x, y) > .65 ? 'barn' : 'house';
     if (town) count[town.id] = (count[town.id] ?? 0) + 1;
     // Yard details are added after all buildings, so props cannot erase frontage.

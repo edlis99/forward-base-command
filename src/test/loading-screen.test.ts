@@ -6,8 +6,8 @@ const read = (path: string) => readFileSync(join(process.cwd(), path), 'utf8');
 
 // The ground maps are real downloads: stand in for them, and for the images and models, so the preload can run.
 vi.mock('../scene3d/groundTextures', () => ({
-  GROUND_MAP_COUNT: 18,
-  preloadGroundTextures: async (onEach?: () => void) => { for (let i = 0; i < 18; i++) onEach?.(); },
+  GROUND_MAP_COUNT: 19,
+  preloadGroundTextures: async (onEach?: () => void) => { for (let i = 0; i < 19; i++) onEach?.(); },
 }));
 
 describe('the loading screen', () => {

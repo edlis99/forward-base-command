@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { finishes, surfaces, type Cladding } from './buildingMaterials';
 import { TerrainCell } from '../game/types';
 
 /**
@@ -13,7 +14,7 @@ export type Surface = typeof SURFACES[number];
 export const TILE_CELLS = 3.5;
 
 const cache = new Map<string, THREE.Texture>();
-const pending = new Map<string, Promise<void>>();
+const pending = new WeakMap<THREE.Texture, Promise<void>>();
 const loader = new THREE.TextureLoader();
 
 const FALLBACK_COLORS: Record<Surface, string> = {
@@ -32,13 +33,23 @@ function fallbackImage(surface: Surface, kind: 'diffuse' | 'normal' | 'roughness
 }
 
 export function groundTex(surface: Surface, kind: 'diffuse' | 'normal' | 'roughness'): THREE.Texture {
-  const key = `${surface}/${kind}`;
+  return loadSurface(`textures/${surface}/${kind}`, surface, kind);
+}
+
+export function hardscapeTex(surface: 'paving' | 'verge') {
+  return loadSurface(`textures/${surface}`, 'gravel', 'diffuse');
+}
+
+export function buildingNormal(finish: Cladding) {
+  return loadSurface(`buildings/${surfaces[finish]}_normal`, 'gravel', 'normal');
+}
+
+function loadSurface(key: string, surface: Surface, kind: 'diffuse' | 'normal' | 'roughness') {
   let t = cache.get(key);
   if (!t) {
     let finish!: () => void;
     const ready = new Promise<void>(resolve => { finish = resolve; });
-    pending.set(key, ready);
-    t = loader.load(`${import.meta.env.BASE_URL}assets/textures/${key}.jpg`, loaded => {
+    t = loader.load(`${import.meta.env.BASE_URL}assets/${key}.jpg`, loaded => {
       // Upload the decoded full-resolution image before displaying the battlefield.
       loaded.dispose();
       loaded.needsUpdate = true;
@@ -49,27 +60,28 @@ export function groundTex(surface: Surface, kind: 'diffuse' | 'normal' | 'roughn
     });
     t.image = fallbackImage(surface, kind);
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
-    t.anisotropy = 8;
+    t.anisotropy = kind === 'diffuse' ? 4 : 2;
     t.colorSpace = kind === 'diffuse' ? THREE.SRGBColorSpace : THREE.NoColorSpace;
     t.needsUpdate = true;
+    pending.set(t, ready);
     cache.set(key, t);
   }
   return t;
 }
 
-/** Start every ground map request and resolve only after real images decode.
- * Called before combat so players never see flat-colour placeholders switch to PBR.
- */
-export async function preloadGroundTextures(onEach?: () => void): Promise<void> {
-  for (const surface of SURFACES)
-    for (const kind of ['diffuse', 'normal', 'roughness'] as const)
-      groundTex(surface, kind);
-  // `onEach` hears of every map as it arrives (the loading bar).
-  await Promise.all([...pending.values()].map(ready => ready.then(onEach)));
-}
+// Only preload maps actually sampled by the landscape and facade shaders.
+const normalSurfaces = ['grass', 'asphalt', 'gravel'] as const;
+export const GROUND_MAP_COUNT = SURFACES.length + normalSurfaces.length + 1 + 2 + finishes.length;
 
-/** How many ground maps there are: three (colour, normal, roughness) for each soil. */
-export const GROUND_MAP_COUNT = SURFACES.length * 3;
+export async function preloadGroundTextures(onEach?: () => void): Promise<void> {
+  const maps = [
+    ...SURFACES.map(s => groundTex(s, 'diffuse')),
+    ...normalSurfaces.map(s => groundTex(s, 'normal')),
+    groundTex('dirt', 'roughness'), hardscapeTex('paving'), hardscapeTex('verge'),
+    ...finishes.map(buildingNormal),
+  ];
+  await Promise.all(maps.map(map => pending.get(map)!.then(onEach)));
+}
 
 /** Which texture a cell's soil uses (visual only — no gameplay effect). */
 export function surfaceFor(c: TerrainCell, regional: boolean): Surface {
