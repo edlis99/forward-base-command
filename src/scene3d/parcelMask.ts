@@ -3,7 +3,7 @@ import { dimensions } from './streetBuildings';
 import { METRE, brickPlan, cottagePlan, crossHouse, patioPlan } from './villagePlans';
 import type { TerrainCell } from '../game/types';
 import { SETTLEMENTS } from '../game/maps/settlements';
-import { SCHOOL_PITCH } from '../game/maps/townPlan';
+import { onPondWalk, SCHOOL_PITCH } from '../game/maps/townPlan';
 import { hash2 } from './terrainHeight';
 
 type Pair = [number, number];
@@ -82,6 +82,8 @@ export function parcelMask(terrain: TerrainCell[][] | undefined, drives: Drivewa
       }
       if (c.publicSpace) {
         const space = c.publicSpace;
+        // The lakeside garden has one winding path for the whole strip.
+        if (space === 'green' && onPondWalk(x, z)) continue;
         const cos = Math.cos(c.propAngle ?? 0), sin = Math.sin(c.propAngle ?? 0);
         if (space === 'pitch') {
           if (x !== SCHOOL_PITCH.x || z !== SCHOOL_PITCH.z) continue;

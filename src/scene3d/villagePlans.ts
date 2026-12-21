@@ -19,25 +19,15 @@ export function patioPlan(cell: TerrainCell, x: number, z: number) {
   return layout < .2 ? { x: 2.65, z: -2.8, pergola: true } : { x: -2.16, z: .6, pergola: false };
 }
 
-// Short frontages on the diagonal streets by the school and market, and
-// back-to-back plots in the two town cores. Leave space for the eaves.
-const tightPlots = new Set([
-  '226,40', '224,46', '235,49', '232,52', '233,65',
-  '223,154', '219,155', '226,154', '198,156', '203,156', '224,156', '220,156', '205,170',
-]);
-const narrow = (x: number, z: number) => tightPlots.has(x + ',' + z);
-
 /** Plans (metres) of the two kinds of house whose chimneys smoke (see Ambience). */
 export function cottagePlan(x: number, z: number, local = false) {
-  const small = local && narrow(x, z);
   const width = hash2(x, z + 13), depth = hash2(x + 11, z);
-  return { W: (small ? 7.64 : local ? 9.46 : 8.6) + width * 1.44, D: (small ? 8.95 : local ? 11 : 10.4) + depth * 1.48,
+  return { W: (local ? 9.46 : 8.6) + width * 1.44, D: (local ? 11 : 10.4) + depth * 1.48,
     zc: local ? -1.12 : -1.54, P: .58, E: (local ? 3.32 : 3.06) + hash2(x + 29, z + 7) * .32, pitch: .607 };
 }
 export function brickPlan(x: number, z: number, local = false) {
-  const small = local && narrow(x, z);
   const height = hash2(x + 8, z + 67);
-  return { W: (small ? 8.78 : local ? 10.64 : 9.4) + hash2(x, z + 13) * 1.27, D: (small ? 8.9 : local ? 10.56 : 10.0) + hash2(x + 11, z) * 1.45,
+  return { W: (local ? 10.64 : 9.4) + hash2(x, z + 13) * 1.27, D: (local ? 10.56 : 10.0) + hash2(x + 11, z) * 1.45,
     zc: local ? -1.2 : -1.48, P: .72, E: local && height < .74 ? 6.42 : 3.72,
     pitch: .52, hip: hash2(x + 29, z + 7) > .42, hipRise: 3.08 };
 }
@@ -48,7 +38,7 @@ export function utilityPlan(barn: boolean, x: number, z: number) {
 /** Broader houses face the street with their eaves, not the short gable.
  * The projecting entry wing and its roof are offset towards one end. */
 export function crossHouse(cell: TerrainCell, x: number, z: number) {
-  if (cell.estate || !cell.settlementId || narrow(x, z) ||
+  if (cell.estate || !cell.settlementId ||
       (cell.buildingKind !== 'house' && cell.buildingKind !== 'brick') || hash2(x + 19, z + 61) > .42) return null;
   const brick = cell.buildingKind === 'brick';
   return { W: 11.2 + hash2(x + 11, z) * 1.92, D: 9.18 + hash2(x, z + 13) * 1.06, zc: -1.32, P: .58,

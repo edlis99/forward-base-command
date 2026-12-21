@@ -13,9 +13,17 @@ describe('settlement identity and approach lanes', () => {
     const cells = terrain.flat();
     for (const town of SETTLEMENTS) {
       const buildings = cells.filter(c => c.type === 'urban' && c.settlementId === town.id);
-      // Real house counts, not every shed and barn as a house: villages keep a
-      // garden cell between homes, so they hold a few dozen houses at most.
-      expect(buildings.length, town.name).toBeGreaterThanOrEqual({ centre: 180, town: 50, village: 14, hamlet: 8 }[town.size]);
+      // Seirijai has a smaller street grid and reserves more of it for gardens.
+      // Guard both the built footprint and the number of distinct addresses.
+      const minimum = town.id === 'seirijai' ? 120 : { centre: 180, town: 50, village: 14, hamlet: 8 }[town.size];
+      expect(buildings.length, town.name).toBeGreaterThanOrEqual(minimum);
+      if (town.size === 'centre') {
+        const addresses = new Set(buildings.map(c => c.estate ?? c));
+        const yards = cells.filter(c => c.settlementId === town.id && c.yard);
+        expect(addresses.size, town.name).toBeGreaterThanOrEqual(town.id === 'leipalingis' ? 150 : 100);
+        expect(yards.length, town.name).toBeGreaterThanOrEqual(.75 * buildings.filter(c => !c.estate).length);
+        expect(buildings.length + yards.length, town.name).toBeGreaterThanOrEqual(180);
+      }
       expect(buildings.some(c => c.buildingKind === town.landmark), town.name).toBe(true);
       const builtDensity = buildings.length / (Math.PI * town.rx * town.ry);
       const rural = cells.filter(c => !settlementAt(c.x / CELL_SIZE, c.y / CELL_SIZE));

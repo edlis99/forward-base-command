@@ -18,6 +18,16 @@ const board = generateTerrain('leipalingis_region', 1917);
 const cells = board.flat();
 const sites = [...new Set(cells.flatMap(c => c.estate ? [c.estate] : []))];
 const centre = (n: number) => (n + .5) * CELL_SIZE;
+function expectVehicleAccess(...points: [number, number][]) {
+  for (let i = 1; i < points.length; i++) {
+    const [x, z] = points[i - 1], [endX, endZ] = points[i];
+    const steps = Math.ceil(4 * Math.hypot(endX - x, endZ - z));
+    for (let k = 0; k <= steps; k++) {
+      const px = x + (endX - x) * k / steps, pz = z + (endZ - z) * k / steps;
+      expect(isWorldFootprintPassable(board, centre(px), centre(pz), true), [px, pz].join(',')).toBe(true);
+    }
+  }
+}
 
 describe('Regional street plans', () => {
   it('reserves one contiguous footprint per facade in a single settlement', () => {
@@ -46,6 +56,51 @@ describe('Regional street plans', () => {
       c.settlementId && grassOf(c).cover === 0)).toBe(true);
     expect(new Set(publicLand.filter(c => c.settlementId === 'leipalingis').map(c => c.publicSpace)).size).toBe(7);
     expect(new Set(publicLand.map(c => c.publicSpace)).size).toBe(11);
+  });
+
+  it('leaves room beside detached buildings throughout the region', () => {
+    const crowded = cells.filter(c => {
+      if (c.type !== 'urban' || !c.settlementId || c.estate) return false;
+      const x = c.x / CELL_SIZE, z = c.y / CELL_SIZE;
+      return [[1,0],[-1,0],[0,1],[0,-1]].some(([dx,dz]) => board[z + dz]?.[x + dx]?.type === 'urban');
+    });
+    expect(crowded.map(c => [c.settlementId, c.x / CELL_SIZE, c.y / CELL_SIZE])).toEqual([]);
+  });
+
+  it('keeps the woodland approaches clear and preserves the southern trench', () => {
+    for (const [x, z] of [[195,170], [198,173], [199,173], [244,68], [248,65]]) {
+      expect(board[z + 1][x].type).toBe('forest');
+      expect(board[z][x].type).not.toBe('urban');
+      expect(board[z][x].yard).toBeUndefined();
+    }
+    expect(board[196].slice(219,222).every(c => c.type === 'trench')).toBe(true);
+  });
+
+  it('keeps rear gardens, pond access and a gap between the flats on the west bend', () => {
+    const houses = board[155].slice(198,204).filter(c => c.type === 'urban');
+    expect(houses).toHaveLength(3);
+    for (const c of houses) {
+      expect(c.estate).toBeUndefined();
+      expect(board[154][c.x / CELL_SIZE].yard).toBeDefined();
+    }
+    expect(board[156][201].type).toBe('road');
+    for (let z = 151; z <= 155; z++) expect(board[z][201].publicSpace).toBe('green');
+    expectVehicleAccess([201,156], [201,151]);
+    expect(board[161][200].estate?.floors).toBe(3);
+    expect(board[163][201].estate?.floors).toBe(8);
+    expect(board[162][201].publicSpace).toBe('court');
+    expectVehicleAccess([199,162], [203,162]);
+  });
+
+  it('keeps the Seirijai play court open from both sides and leaves space around the church', () => {
+    expect(board[46][232].estate?.style).toBe('shops');
+    expect(board[46][234].estate?.style).toBe('flats');
+    expect(board[47][234].publicSpace).toBe('court');
+    expect(board[48][235].publicSpace).toBe('play');
+    expectVehicleAccess([233,45], [233,47], [237,47], [237,44]);
+    expect(board[51][238].estate?.style).toBe('terrace');
+    expect(board[52][238].publicSpace).toBe('green');
+    expectVehicleAccess([240,53], [240,52], [237,52], [237,51]);
   });
 
   it('keeps the church east of Vytauto, the school to the northwest and all three Seirijai lakes', () => {

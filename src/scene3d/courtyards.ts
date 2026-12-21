@@ -1,4 +1,4 @@
-import { SCHOOL_PITCH, type PublicSpace } from '../game/maps/townPlan';
+import { onPondWalk, POND_WALK, SCHOOL_PITCH, type PublicSpace } from '../game/maps/townPlan';
 import type { Put } from './streetBuildings';
 import { hash2 } from './terrainHeight';
 import type { patioPlan } from './villagePlans';
@@ -171,6 +171,12 @@ export function courtyard(space: PublicSpace, x: number, z: number, put: Put, gr
     box(2.64, 1.05, .45, 1.36, 1.9, 1.52, '#946341');
     put('box', [2.64, 1.22, 2.36], [1.04,.18,3.54], '#497d89','plain',[.5,0,0]);
     seat(-4.6, 4.87);
+  } else if (space === 'green' && onPondWalk(x, z)) {
+    if (z === POND_WALK.shore) {
+      seat(-4.4, -3.2);
+      seat(2.5, -4.1);
+    }
+    if (z === POND_WALK.street) bed(5.1, 3.8, 2.8, 1.38);
   } else if (space === 'green' || space === 'court') {
     const sign = hash2(x, z) < .5 ? 1 : -1;
     seat(4.5 * sign, -2.35);

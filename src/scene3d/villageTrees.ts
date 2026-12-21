@@ -3,6 +3,7 @@ import type { TreePlacement } from './VolumetricTrees';
 import { groundHeightAt, hash2 } from './terrainHeight';
 import { drivewayFor, roadEdgeAt } from './roadMaterial';
 import { settlementAt } from '../game/maps/settlements';
+import { onPondWalk, POND_WALK } from '../game/maps/townPlan';
 import { METRE, crossHouse } from './villagePlans';
 
 const TAU = Math.PI * 2;
@@ -42,6 +43,13 @@ export function villageTrees(terrain: TerrainCell[][], x: number, z: number, out
   const fruit = (lx: number, lz: number, salt: number) =>
     plant(lx + (r(salt + 4) - .5) * .9, lz + (r(salt + 5) - .5) * .9, 'apple', 4.2 + r(salt + 6) * 1.6, .9 + r(salt + 7) * .2, salt);
   if (cell.publicSpace) {
+    if (cell.publicSpace === 'green' && onPondWalk(x, z)) {
+      // The trees frame the water from the road. Keep the centre clear.
+      if (z === POND_WALK.street) shade(-5.65, 1.7, 81);
+      if (z === POND_WALK.street - 1) shade(5.43, -1.6, 79);
+      if (z === POND_WALK.shore + 1) shade(-5.6, -2.3, 83);
+      return;
+    }
     if (cell.publicSpace === 'green' || cell.publicSpace === 'court') {
       const sign = hash2(x, z) < .5 ? 1 : -1;
       shade(4.5 * sign, 4.12, 72);

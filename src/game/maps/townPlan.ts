@@ -5,6 +5,13 @@ export type StreetBuilding = 'flats' | 'shops' | 'terrace' | 'school' | 'church'
 export type PublicSpace = 'parking' | 'court' | 'walk' | 'market' | 'square' | 'green' | 'play' | 'shelter' | 'well'
   | 'pitch' | 'cemetery';
 export const SCHOOL_PITCH = { x: 222, z: 42, angle: -43, length: 34, width: 17 };
+// The public path follows the west bend north to the pond. Its whole
+// width stays out of the house, garden and roadside prop passes.
+export const POND_WALK = { x: 201, shore: 151, street: 155 };
+export function onPondWalk(x: number, z: number) {
+  return x === POND_WALK.x && z >= POND_WALK.shore && z <= POND_WALK.street;
+}
+
 export interface StreetSite {
   /** First cell (west or north end), shared centre and number of occupied cells. */
   x: number; z: number; cx: number; cz: number; span: number;
@@ -31,17 +38,17 @@ const frontages: Front[] = [
   // South of the market, a green between the two stairwell blocks.
   [225,169,3,1,'flats',5], [229,169,3,0,'flats',7], [225,172,3,179,'flats',3],
   [229,172,2,177,'terrace',2], [233,170,2,84,'shops',2],
-  // West quarter, across the lane from the school.
-  [200,159,3,90,'flats',3], [201,161,2,-96,'flats',8], [205,157,3,89,'flats',5],
-  [202,154,2,2,'terrace',2], [200,154,2,0,'shops',2],
+  // West quarter. Separate the two blocks along the bend with a common
+  // green. Leave the opposite bank to detached homes with gardens.
+  [200,159,3,90,'flats',3], [201,163,2,-99,'flats',8], [205,157,3,89,'flats',5],
 
   // Seirijai. The school is south of Algirdo, the church faces west
   // across Vytauto. Keep the church above the lower residential skyline.
   [236,53,2,0,'church',2], [224,45,2,160,'school',3],
   [222,46,2,160,'school',2],
   [231,51,2,-116,'shops',2], [232,46,2,84,'shops',2],
-  [237,52,2,0,'terrace',2], [235,50,2,65,'terrace',2],
-  [233,46,3,169,'flats',4], [238,42,2,83,'flats',5],
+  [238,51,2,-9,'terrace',2], [235,50,2,65,'terrace',2],
+  [234,46,3,169,'flats',4], [238,42,2,83,'flats',5],
   [244,50,3,90,'flats',3], [241,50,2,-90,'terrace',2],
   [242,61,3,1,'shops',2],
   [231,63,2,160,'terrace',2], [226,57,2,85,'terrace',2],
@@ -72,13 +79,19 @@ const strips: Strip[] = [
   [209,161,'W'], [209,162,'W'], [207,163,'GCW'], [207,164,'P'],
   [206,156,'GWGWP'], [212,157,'G'], [224,168,'GPWGWCWGP'], [225,173,'GPWPGW'],
   [204,157,'G'], [204,158,'W'], [204,159,'P'], [200,158,'PW'],
-  [201,160,'G'], [204,162,'PW'], [206,158,'PGW'],
+  [201,159,'C'], [201,160,'G'], [201,161,'W'], [200,162,'GC'], [202,163,'W'], [202,164,'G'],
+  [204,162,'PW'], [206,158,'PGW'],
+  ...Array.from({ length: POND_WALK.street - POND_WALK.shore + 1 },
+    (_, i): Strip => [POND_WALK.x, POND_WALK.shore + i, 'G']),
   // Parish grounds, market and the lakeside green.
   [232,53,'WGS'], [232,54,'GMW'], [232,55,'GW'], [233,51,'P'], [234,50,'W'],
-  [236,52,'W'], [237,53,'WWG'], [236,51,'GGW'], [230,51,'GW'],
+  [236,52,'GWGCW'], [238,53,'WG'], [236,51,'GW'], [230,51,'GW'],
   [230,52,'G'], [230,54,'G'], [230,55,'W'], [230,56,'G'],
   [231,53,'B',-108], [225,46,'WGP'], [224,47,'GTG'],
-  [223,45,'W'], [233,47,'GWG'], [234,48,'TG'],
+  // Separate the apartment entrance from the shops. The footway opens
+  // into a shared play court, with trees on its far side.
+  [223,45,'W'], [233,46,'W'], [233,47,'WCGG'], [234,48,'GTG'],
+  [237,45,'W'], [237,46,'G'],
   [237,43,'G'], [238,44,'WP'], [245,50,'G'], [245,51,'P'],
   [245,52,'W'], [245,53,'G'], [243,60,'PG'], [240,60,'G'],
   [231,62,'GP'], [233,63,'GW'], [227,58,'G'], [227,59,'W'],
