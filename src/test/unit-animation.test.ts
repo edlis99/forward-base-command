@@ -1,3 +1,5 @@
+import { rampPose } from '../scene3d/rampPose';
+import { dressInfantry } from '../scene3d/fieldKit';
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -42,6 +44,11 @@ describe('soldier animation transfer', () => {
       for (const f of [.2, .5, .8]) {
         sm.setTime(sc.duration * f); tm.setTime(sc.duration * f);
         src.updateMatrixWorld(true); tgt.updateMatrixWorld(true);
+        if (name === 'Idle_Gun_Pointing') {
+          const chest = tgt.getObjectByName(clean('mixamorig:Spine2'))!;
+          const neck = tgt.getObjectByName(clean('mixamorig:Neck'))!;
+          expect(direction(chest,neck).y).toBeGreaterThan(.85);
+        }
         for (const [tb, tc2, sb, sc2] of chains) {
           const t = direction(tgt.getObjectByName(clean(tb))!, tgt.getObjectByName(clean(tc2))!);
           const s = direction(src.getObjectByName(clean(sb))!, src.getObjectByName(clean(sc2))!);
@@ -64,6 +71,38 @@ describe('soldier gait and rifle hold', () => {
     root.scale.setScalar(.27 / (box.max.y - box.min.y)); root.updateMatrixWorld(true);
     return { root, clips };
   }
+  it('fits both uniforms to the slope and restores the animation without accumulating rotations', async () => {
+    const source = await load('aster-rifleman-detailed.glb');
+    for (const team of ['aster','vostran'] as const) {
+      const body = clone(source.scene) as THREE.Group;
+      dressInfantry(body,team);
+      const parts: THREE.SkinnedMesh[] = [];
+      body.traverse(o => { if (o instanceof THREE.SkinnedMesh) parts.push(o); });
+      expect(parts).toHaveLength(1);
+      const geometry = parts[0].geometry;
+      expect(geometry.attributes.position.count).toBe(geometry.attributes.skinWeight.count);
+      const model = new THREE.Group();
+      body.rotation.y = Math.PI/2;
+      body.scale.setScalar(.055);
+      model.add(body);
+      model.rotation.y = -.84;
+      const chest = body.getObjectByName('mixamorigSpine')!;
+      const leg = body.getObjectByName('mixamorigLeftLeg')!;
+      const original = [chest.quaternion.clone(), leg.quaternion.clone()];
+      const pose = rampPose(model);
+      for (const boarding of [true,false]) {
+        pose.apply(.043,boarding,0,1);
+        expect(model.position.y).toBeLessThan(0);
+        expect(chest.quaternion.angleTo(original[0])).toBeGreaterThan(.1);
+        expect(leg.quaternion.angleTo(original[1])).toBeGreaterThan(.01);
+        pose.restore();
+        expect(chest.quaternion.equals(original[0])).toBe(true);
+        expect(leg.quaternion.equals(original[1])).toBe(true);
+        expect(model.position.y).toBe(0);
+      }
+    }
+  });
+
   it('measures each clip\'s stride, so the legs can keep pace with the ground (no sliding feet)', async () => {
     const rigs = [
       { ...(await soldier('union-rifleman.glb')), feet: ['Foot.L', 'Foot.R'] },

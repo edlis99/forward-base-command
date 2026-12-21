@@ -10,19 +10,22 @@ export const GRID_CELL = 64;
 export interface UnitGrid {
   cell: number;
   buckets: Map<number, Unit[]>;
+  armour: Unit[];
 }
 
 function key(gx: number, gy: number) { return gx * 100003 + gy; }
 
 export function buildUnitGrid(state: GameState, cell = GRID_CELL): UnitGrid {
+  const armour: Unit[] = [];
   const buckets = new Map<number, Unit[]>();
   for (const u of state.units) {
     if (!u.alive || u.insideOf) continue;
+    if (u.type === 'apc' || u.type === 'tank') armour.push(u);
     const k = key(Math.floor(u.pos.x / cell), Math.floor(u.pos.y / cell));
     const list = buckets.get(k);
     if (list) list.push(u); else buckets.set(k, [u]);
   }
-  return { cell, buckets };
+  return { cell, buckets, armour };
 }
 
 /** Units within `radius` (bucket-approximate) of a point, excluding `self`. */
@@ -49,4 +52,11 @@ export function getUnitGrid(state: GameState): UnitGrid {
 
 export function refreshUnitGrid(state: GameState) {
   (state.script as Record<string, unknown>).__unitGrid = buildUnitGrid(state);
+}
+
+/** The movement grid is refreshed before spotting and combat. Reuse its
+ * live references even when a vehicle has moved to another bucket. */
+export function armourInPlay(state: GameState) {
+  const grid = state.script?.__unitGrid as UnitGrid | undefined;
+  return grid?.armour ?? state.units.filter(u => u.type === 'apc' || u.type === 'tank');
 }

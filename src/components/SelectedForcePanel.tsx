@@ -1,4 +1,5 @@
 import React from 'react';
+import { loadOrUnloadSelected } from '../game/engine';
 import { Crosshair, Video, Footprints, Shield, Truck, Users, Minus, Plus, LocateFixed, ChevronRight } from 'lucide-react';
 import { GameState, Unit, UnitType, Stance, FormationType, Position } from '../game/types';
 import { forcePanelHeight } from './forceLayout';
@@ -107,12 +108,14 @@ export function SelectedForcePanel({ state, onChange, onFocus, following, onFoll
         {roster.map((u, index) => {
           const { icon: Icon, label } = TYPES.find(t => t.type === u.type)!;
           const covered = coverState(u), status = unitStatus(u, state);
+          const hit = state.time - u.lastDamageTime < 1.4;
           return <button key={u.id} aria-label={`${label} ${index + 1}: ${status}`} aria-pressed={u.selected}
             onClick={e => mutate(() => selectUnits(state, [u.id], e.shiftKey ? 'toggle' : 'replace', false))}
             onDoubleClick={() => focus([u])}
             title={`${u.id} · ${Math.ceil(u.health)}/${u.maxHealth} HP · Ammo ${u.ammo}/${u.maxAmmo} · ${u.stance.replace('_', ' ')}\n${u.type === 'apc' ? `Passengers ${u.passengers.length}/4 · ` : ''}Click: select only · Shift: toggle · Double-click: focus`}
-            className={`shrink-0 w-[116px] h-[86px] rounded border p-2 text-left transition-colors ${u.selected ? 'border-[#87cef0] bg-[#1a3945] shadow-[inset_0_2px_0_#87cef0]' : 'border-[#3a4b42] bg-[#1b2923] opacity-60 hover:opacity-100'}`}>
-            <div className="flex items-center justify-between"><Icon size={18} className={u.selected ? 'text-[#a4dffd]' : ''} /><span className="text-[#9eafa3]">{index + 1 < 10 ? '0' : ''}{index + 1}</span></div>
+            className={`shrink-0 w-[116px] h-[86px] rounded border p-2 text-left transition-colors ${hit ? 'border-[#e49668] bg-[#422921]' : u.selected ? 'border-[#87cef0] bg-[#1a3945] shadow-[inset_0_2px_0_#87cef0]' : 'border-[#3a4b42] bg-[#1b2923] opacity-60 hover:opacity-100'}`}>
+            <div className="flex items-center justify-between"><Icon size={18} className={u.selected ? 'text-[#a4dffd]' : ''} />{hit ? <span className="text-[#ffc494]">{Math.ceil(u.health)} HP</span>
+                : <span className="text-[#9eafa3]">{String(index + 1).padStart(2, '0')}</span>}</div>
             <div className="mt-1 text-[#e2f0e7] truncate" title={factionFor(state, u.team).units[u.type]}>{factionFor(state, u.team).units[u.type]}</div>
             <div className="h-[3px] bg-[#0c1712] my-1"><div className={u.health / u.maxHealth > .4 ? 'bg-[#a3cb8f] h-full' : 'bg-[#e49668] h-full'} style={{ width: `${u.health / u.maxHealth * 100}%` }} /></div>
             <div className={`flex items-center gap-1 text-[10px] truncate ${covered === 'covered' ? 'text-[#b7e8a2]' : covered === 'moving' || u.waiting ? 'text-[#edce8c]' : 'text-[#9eafa3]'}`}>
@@ -125,10 +128,12 @@ export function SelectedForcePanel({ state, onChange, onFocus, following, onFoll
     <div className="flex items-center gap-2 h-[37px] px-3 border-t border-[#30464b] overflow-x-auto">
       <button className={`${button} text-[#a8dcf3]`} aria-pressed={state.coordinatedMovement} title="Together: ground units match the slowest member and wait for stragglers. Air units travel separately. Applies to new move orders."
         onClick={() => mutate(() => { state.coordinatedMovement = !state.coordinatedMovement; })}>{state.coordinatedMovement ? 'Move together' : 'Move independently'} <ChevronRight size={10} className="inline" /></button>
+      {selected.some(u => u.type === 'apc' && u.passengers.length < 4 && !u.ramp) && selected.some(u => u.type === 'infantry' && !u.transfer) &&
+        <button className={button} onClick={() => mutate(() => loadOrUnloadSelected(state))}>Board [U]</button>}
       <button className={button} disabled={!selected.length} onClick={onHold}>Hold [H]</button>
       <button className={button} disabled={!selected.some(u => u.type === 'infantry')} onClick={() => mutate(() => takeCoverForSelected(state))}>Take cover [C]</button>
       <button className={button} disabled={!selected.some(u => u.type === 'infantry')} onClick={onDig}>Dig [T]</button>
-      <button className={button} disabled={!selected.some(u => u.type === 'apc' && u.passengers.length)} onClick={onUnload}>Unload [U]</button>
+      <button className={button} disabled={!selected.some(u => u.type === 'apc' && u.passengers.length && !u.ramp)} onClick={onUnload}>Unload{!selected.some(u => u.type === 'infantry') && ' [U]'}</button>
       <label className="flex items-center gap-1 ml-auto">Formation
         <select className={`${button} py-0.5`} aria-label="Arrival formation" value={state.preferredFormation ?? 'auto'} onChange={e => onFormation(e.target.value === 'auto' ? null : e.target.value as FormationType)}>
           <option value="auto">Auto · terrain</option><option value="line">Line</option><option value="wedge">Wedge</option><option value="column">Column</option>

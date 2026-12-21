@@ -5,7 +5,8 @@ import { adjustSelectedCount, selectUnits } from '../game/selection';
 import type { GameState } from '../game/types';
 import { forcePanelHeight } from '../components/forceLayout';
 import { createMarkerLayer } from '../scene3d/CommandMarkers';
-import { spatialMix, synthCue } from '../scene3d/battleAudio';
+import { lengths, reflections, type Cue } from '../scene3d/soundBank';
+import { acousticZone, spatialMix, synthCue } from '../scene3d/battleAudio';
 import { FxDirector } from '../scene3d/combatFx';
 import { makeBuffers } from '../scene3d/combatParticles';
 
@@ -61,12 +62,24 @@ describe('battle feedback', () => {
     expect(far.delay).toBeGreaterThan(near.delay);
   });
 
-  it.each(['command', 'light', 'heavy', 'blast', 'motor'] as const)('builds a bounded, audible %s cue', cue => {
+  it.each(Object.keys(lengths) as Cue[])('builds a bounded, audible %s cue', cue => {
     const samples = synthCue(cue, 48000);
     expect(samples.every(v => Number.isFinite(v) && Math.abs(v) <= 1)).toBe(true);
     expect(samples.some(v => Math.abs(v) > .05)).toBe(true);
     expect(samples[0]).toBe(0);
     expect(Math.abs(samples[samples.length - 1])).toBeLessThan(.02);
+  });
+
+  it('uses early stereo echoes around buildings, a later return in the open, and less in woodland', () => {
+    const rate = 44100;
+    const early = reflections(rate, true, 0), other = reflections(rate, true, 1), late = reflections(rate, false, 0);
+    expect(early.findIndex(v => v !== 0)).toBeLessThan(late.findIndex(v => v !== 0));
+    expect(early.some((v, i) => Math.abs(v - other[i]) > .1)).toBe(true);
+    expect(late.length).toBeGreaterThan(early.length);
+    const zone = (type: string) => acousticZone([Array(4).fill({type})], {x: 0, y: 0});
+    expect(zone('urban').urban).toBe(true);
+    expect(zone('urban').wet).toBeGreaterThan(zone('open').wet);
+    expect(zone('forest').damp).toBeLessThan(zone('open').damp);
   });
 
   it('shows a short flash even if the frame took longer than its lifetime', () => {

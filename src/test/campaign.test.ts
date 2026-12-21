@@ -151,6 +151,9 @@ describe('APC transport', () => {
     state.units.push(apc);
     handleRightClickWorld(apc.pos.x, apc.pos.y, state);
     quietTick(state);
+    expect(passenger.insideOf).toBeNull();
+    expect(apc.ramp?.direction).toBe('in');
+    for (let i = 0; i < 240; i++) quietTick(state);
     expect(passenger.insideOf).toBe(apc.id);
     expect(passenger.selected).toBe(false);
     apc.pos = { x: 1400, y: 1400 };
@@ -160,6 +163,8 @@ describe('APC transport', () => {
     second.insideOf = apc.id; apc.passengers.push(second.id); state.units.push(second);
     apc.selected = true;
     disembarkSelected(state);
+    expect(apc.passengers).toHaveLength(2);
+    for (let i = 0; i < 240; i++) quietTick(state);
     expect(apc.passengers).toHaveLength(0);
     expect(passenger.insideOf).toBeNull();
     expect(second.insideOf).toBeNull();
@@ -176,6 +181,7 @@ describe('APC transport', () => {
     for (const row of state.terrain) for (const cell of row) cell.blocksMovement = true;
     disembarkSelected(state);
     expect(apc.passengers).toEqual([passenger.id]);
+    expect(apc.ramp).toBeUndefined();
     expect(passenger.insideOf).toBe(apc.id);
   });
 });

@@ -26,21 +26,51 @@ const WEAPON_PATHS = {
   aster: 'scarl',
   vostran: 'ak74',
 };
+// A rifle has no moving submeshes. Combine the GLB primitives and sights
+// into one shared coloured mesh, keeping the wrist's calibrated origin.
+const rifles = new WeakMap<THREE.Group,THREE.Mesh>();
+function rifleTemplate(scene: THREE.Group, faction: FactionId) {
+  const ready = rifles.get(scene);
+  if (ready) return ready;
+  scene.updateMatrixWorld(true);
+  const bounds = new THREE.Box3().setFromObject(scene);
+  const scale = RIFLE_LENGTH / Math.max(...bounds.getSize(new THREE.Vector3()).toArray());
+  const transform = new THREE.Matrix4().makeScale(scale,scale,scale)
+    .multiply(new THREE.Matrix4().setPosition(bounds.getCenter(new THREE.Vector3()).negate()));
+  const pos: number[] = [], normals: number[] = [], colors: number[] = [], indices: number[] = [];
+  function add(geo: THREE.BufferGeometry, color: THREE.Color) {
+    const p = geo.attributes.position, n = geo.attributes.normal, base = pos.length/3;
+    for (let i=0;i<p.count;i++) {
+      pos.push(p.getX(i),p.getY(i),p.getZ(i));
+      normals.push(n.getX(i),n.getY(i),n.getZ(i));
+      colors.push(color.r,color.g,color.b);
+    }
+    for (let k=0;k<(geo.index?.count ?? p.count);k++) indices.push(base+(geo.index?.getX(k) ?? k));
+    geo.dispose();
+  }
+  scene.traverse(o => {
+    if (!(o instanceof THREE.Mesh)) return;
+    const c = o.material.name === 'MainLight' ? new THREE.Color('#655e48') : o.material.color;
+    add(o.geometry.clone().applyMatrix4(transform.clone().multiply(o.matrixWorld)), c);
+  });
+  const graphite = new THREE.Color('#363832');
+  const optic = faction === 'aster' ? .019 : .013;
+  add(new THREE.BoxGeometry(.016,.006,.007).translate(-.014,.016,0),graphite);
+  add(new THREE.CylinderGeometry(.0045,.0045,optic,10).rotateZ(Math.PI/2).translate(-.014,.021,0),graphite);
+  add(new THREE.CylinderGeometry(.0034,.0034,.001,10).rotateZ(Math.PI/2).translate(-.014+optic/2,.021,0),new THREE.Color('#536665'));
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+  g.setAttribute('normal',new THREE.Float32BufferAttribute(normals,3));
+  g.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));
+  g.setIndex(indices);
+  const model = new THREE.Mesh(g,new THREE.MeshStandardMaterial({vertexColors:true, roughness:.58, metalness:.26}));
+  model.castShadow = model.receiveShadow = true;
+  rifles.set(scene,model);
+  return model;
+}
 function LoadedWeapon({ faction }: { faction: FactionId }) {
   const gltf = useGLTF(`${import.meta.env.BASE_URL}assets/factions/${WEAPON_PATHS[faction]}.glb`);
-  const model = useMemo(() => {
-    const clone = gltf.scene.clone(true);
-    const b = new THREE.Box3().setFromObject(clone);
-    const size = b.getSize(new THREE.Vector3());
-    const centre = b.getCenter(new THREE.Vector3());
-    // 0.9 m long beside a soldier 0.27 tall (1.8 m); the hands' grip points assume this length.
-    const scale = RIFLE_LENGTH / Math.max(size.x, size.y, size.z, .0001);
-    clone.position.sub(centre.multiplyScalar(1));
-    const root = new THREE.Group();
-    root.scale.setScalar(scale);
-    root.add(clone);
-    return root;
-  }, [gltf.scene]);
+  const model = useMemo(() => rifleTemplate(gltf.scene,faction).clone(), [gltf.scene,faction]);
   return <primitive object={model} dispose={null} />;
 }
 class RifleBoundary extends React.Component<{ children: React.ReactNode }, { failed: boolean }> {

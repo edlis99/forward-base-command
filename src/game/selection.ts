@@ -1,5 +1,9 @@
 import { GameState, Unit, UnitType } from './types';
 
+// One local notification per gesture. Kept out of saved games and replays.
+const selected = new WeakMap<GameState, { count: number }>();
+export const selectionEvent = (state: GameState) => selected.get(state);
+
 export type SelectionMode = 'replace' | 'add' | 'toggle' | 'remove';
 export const controllable = (u: Unit) => u.alive && u.team === 'player' && !u.insideOf;
 export const selectedUnits = (state: GameState) => state.units.filter(u => controllable(u) && u.selected);
@@ -15,7 +19,9 @@ export function selectUnits(state: GameState, ids: string[], mode: SelectionMode
     if (mode === 'replace') u.selected = hits.has(u.id);
     else if (hits.has(u.id)) u.selected = mode === 'toggle' ? !u.selected : mode === 'add';
   }
-  if (remember) state.selectionRoster = selectedUnits(state).map(u => u.id);
+  const active = selectedUnits(state);
+  if (remember) state.selectionRoster = active.map(u => u.id);
+  if (active.length && ids.length) selected.set(state, { count: active.length });
   state.previewSelected.clear(); state.commandPreview = null;
 }
 export function selectRosterType(state: GameState, type?: UnitType) {

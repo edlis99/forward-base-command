@@ -240,12 +240,12 @@ export function impact(pool: ParticlePool, r: Rnd, m: Impact) {
     return;
   }
   // Earth, or a soldier hit: a puff of dust with a few lumps.
-  pool.spawn({ layer: 'smoke', tex: pick(TEX.smoke, r), x: m.x, y: g + .03, z: m.z, vy: .12 * k + .05, drag: 1.4, wind: .5, life: range(r, .7, 1.1) + k * .3,
+  pool.spawn({ layer: 'smoke', tex: pick(TEX.smoke, r), x: m.x, y: m.hit ? m.y : g + .03, z: m.z, vy: .12 * k + .05, drag: 1.4, wind: .5, life: range(r, .7, 1.1) + k * .3,
     size0: .08 * k + .03, size1: .36 * k + .08, c0: DUST0, c1: DUST1, a: m.hit ? .4 : .5, fadeIn: .08, rot: r() * TAU, ground: 'stop' });
-  const lumps = m.heavy ? 5 : m.light ? 1 : 3;
+  const lumps = m.hit ? 0 : m.heavy ? 5 : m.light ? 1 : 3;
   for (let i = 0; i < lumps; i++) {
     const a = r() * TAU, s = range(r, .4, 1.5) * k;
-    pool.spawn({ layer: 'smoke', tex: TEX.chunk, x: m.x, y: g + .03, z: m.z, vx: Math.cos(a) * s, vz: Math.sin(a) * s, vy: range(r, .8, 2) * (.5 + k * .5), gravity: 7, drag: .2, life: range(r, .4, .8),
+    pool.spawn({ layer: 'smoke', tex: TEX.chunk, x: m.x, y: m.hit ? m.y : g + .03, z: m.z, vx: Math.cos(a) * s, vz: Math.sin(a) * s, vy: range(r, .8, 2) * (.5 + k * .5), gravity: 7, drag: .2, life: range(r, .4, .8),
       size0: .035 + k * .02, size1: .03 + k * .015, a: 1, fadeIn: 0, fadeOut: .7, ground: 'stop', rot: r() * TAU });
   }
   if (m.heavy && !m.hit) pool.spawn({ layer: 'fire', tex: TEX.star, x: m.x, y: g + .12, z: m.z, life: .08, size0: .25, size1: .35, rot: r() * TAU, c0: [1.4, 1.1, .7], c1: HOT1, a: .8, fadeIn: 0, fadeOut: .3 });

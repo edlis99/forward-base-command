@@ -1,3 +1,4 @@
+import { screenedByArmour } from './rampGeometry';
 import { GameState, Unit, Team } from './types';
 import { getTerrainAt, losInfo, HIGH_GROUND } from './terrain';
 import { distance } from './units';
@@ -33,7 +34,7 @@ export function updateAwareness(state: GameState, dt: number): string[] {
       const reach = sp.sightRange * (elevation - targetElev > HIGH_GROUND ? 1.2 : 1);
       if (Math.abs(sp.pos.x - target.pos.x) > reach || Math.abs(sp.pos.y - target.pos.y) > reach) continue;
       const d = distance(sp.pos, target.pos);
-      if (d > reach) continue;
+      if (d > reach || screenedByArmour(state, sp, target)) continue;
       const isHeli = sp.type === 'helicopter';
       const closeVehicle = (target.type === 'tank' || target.type === 'apc') && d <= reach * SCREENED_VEHICLE_RANGE;
       const trace = losInfo(state.terrain, sp.pos.x, sp.pos.y, target.pos.x, target.pos.y, isHeli, closeVehicle);
@@ -68,12 +69,25 @@ export function updateAwareness(state: GameState, dt: number): string[] {
     }
 
     if (bestRate > 0) {
+      // An observed APC already has eyes on it. Its passengers become
+      // contacts as they emerge, only with an unobstructed view of the ramp.
+      if (target.transfer?.direction === 'out' && target.detectionLevel < .7 &&
+          state.units.some(u => u.id === target.transfer!.carrier && u.alive && u.spottedByEnemy)) {
+        target.detectionLevel = .7;
+      }
       target.detectionLevel = Math.min(1, target.detectionLevel + bestRate * dt * 1.2);
       if (target.detectionLevel >= 0.7) {
         const wasSpotted = target.spottedByEnemy;
         target.spottedByEnemy = true;
         target.lastKnownPos = { ...target.pos };
         target.lastKnownTime = state.time;
+        if (!wasSpotted && target.transfer?.direction === 'out') {
+          // Re-evaluate the watched vehicle now. Waiting for the regular
+          // targeting interval can miss most of the time on the incline.
+          for (const { unit } of opponents) {
+            if (unit.attackTarget === target.transfer.carrier && unit.order !== 'attack') unit.retargetTimer = 0;
+          }
+        }
         if (!wasSpotted && target.team === 'enemy') {
           msgs.push(`Contact: enemy ${target.type} ${compassDir(bestSpotter!.pos, target.pos)}`);
         }

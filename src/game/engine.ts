@@ -1,3 +1,4 @@
+import { advanceRamp, advanceTransfer, approachRamp } from './transport';
 import { shuffled } from './rng';
 import { factionPair, FactionId } from './factions';
 import { applyCommand, pushMarker } from './commands';
@@ -111,21 +112,17 @@ export function update(state: GameState, input: InputState, dt: number) {
   state.time += dt;
 
   // Boarding intents. The APC drives to meet its passengers or waits (see the
-  // board command): soldiers walk to where it is going, straight to it once
-  // it is close, and climb in beside it.
+  // board command): soldiers walk to where it is going, then round the hull to the rear ramp.
   for (const unit of state.units) {
     if (!unit.alive) continue;
+    if (unit.ramp) advanceRamp(unit, state.time);
+    if (unit.transfer) { advanceTransfer(state, unit, dt); continue; }
     const intent = unit.boardTarget;
     if (intent) {
       const apc = state.units.find(u => u.id === intent && u.alive && u.type === 'apc' && u.team === unit.team);
       if (!apc || apc.passengers.length >= 4) { clearUnitOrders(unit); continue; }
       if (Math.hypot(apc.pos.x - unit.pos.x, apc.pos.y - unit.pos.y) < 25 && apc.passengers.length < 4) {
-        clearUnitOrders(unit);
-        unit.insideOf = apc.id;
-        unit.selected = false;
-        unit.pos = { ...apc.pos };
-        apc.passengers.push(unit.id);
-        state.eventLog.unshift({ message: `${unit.type} boarded APC`, time: state.time, type: 'info' });
+        approachRamp(state, apc, unit);
         continue;
       }
       // An APC held for its boarders has its move order already: go to where it stands.
@@ -143,8 +140,8 @@ export function update(state: GameState, input: InputState, dt: number) {
 
   refreshUnitGrid(state);
   updatePlayerSquads(state, dt);
-  for (const unit of state.units) if (unit.alive) updateOrders(unit, dt, state);
-  for (const unit of state.units) if (unit.alive) moveUnit(unit, dt, state);
+  for (const unit of state.units) if (unit.alive && !unit.transfer && !unit.ramp) updateOrders(unit, dt, state);
+  for (const unit of state.units) if (unit.alive && !unit.transfer && !unit.ramp) moveUnit(unit, dt, state);
   for (const unit of state.units) {
     if (!unit.alive || !unit.insideOf) continue;
     const carrier = state.units.find(u => u.id === unit.insideOf && u.alive);
@@ -287,8 +284,13 @@ export function handleRightClickWorld(
   const unitIds = selected.map(u => u.id);
 
   // Click on a detected enemy unit
-  const enemy = state.units.find(u => u.alive && !u.insideOf && u.team !== 'player' && isVisibleTo(u, 'player') &&
-    Math.hypot(u.pos.x - worldX, u.pos.y - worldY) < 22);
+  // A dismount and its APC can both be under the cursor.
+  let enemy: Unit | undefined, nearest = 22;
+  for (const other of state.units) {
+    if (!other.alive || other.insideOf || other.team === 'player' || !isVisibleTo(other, 'player')) continue;
+    const d = Math.hypot(other.pos.x - worldX, other.pos.y - worldY);
+    if (d < nearest) { enemy = other; nearest = d; }
+  }
   if (enemy) { applyCommand(state, 'player', { type: 'attack', unitIds, targetId: enemy.id }); return; }
 
   // Friendly APC = board
@@ -418,8 +420,8 @@ export function holdPositionForSelected(state: GameState) {
  */
 export function loadOrUnloadSelected(state: GameState) {
   const selected = state.units.filter(u => u.alive && u.selected && u.team === 'player' && !u.insideOf);
-  const apcs = selected.filter(u => u.type === 'apc');
-  const infantry = selected.filter(u => u.type === 'infantry');
+  const apcs = selected.filter(u => u.type === 'apc' && !u.ramp);
+  const infantry = selected.filter(u => u.type === 'infantry' && !u.transfer);
   if (!apcs.length) return;
   if (!infantry.length) { disembarkSelected(state); return; }
   const seats = new Map(apcs.map(a => [a.id,

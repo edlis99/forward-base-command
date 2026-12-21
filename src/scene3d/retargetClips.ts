@@ -73,7 +73,10 @@ export function retargetClips(target: THREE.Object3D, source: THREE.Object3D, cl
   const pos = (o: THREE.Object3D, rest: Map<THREE.Object3D, Rest>) => rest.get(o)!.position;
   for (const pair of pairs) {
     if (pair === pelvis) { correction.set(pair.t, new THREE.Quaternion()); continue; }
-    let child: { t: THREE.Object3D; s: THREE.Object3D } | undefined;
+    // A chest has three children. The shoulder comes first in this GLB,
+    // but its bind angle is not the direction of the spine. Using it rolls
+    // the vest sideways and pulls the head and rifle off the centreline.
+    let child = pairs.find(p => p.t.parent === pair.t && p.s.name === 'Neck');
     pair.t.traverse(o => { if (!child && o !== pair.t) child = pairs.find(p => p.t === o); });
     const c = new THREE.Quaternion();
     if (child) {

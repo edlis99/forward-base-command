@@ -91,6 +91,9 @@ export function coverState(unit: Unit): 'moving' | 'covered' | 'none' {
   return unit.inCover && !unit.targetPos ? 'covered' : 'none';
 }
 export function unitStatus(unit: Unit, state: GameState): string {
+  if (unit.transfer) return unit.transfer.direction === 'in' ? 'Boarding' : 'Dismounting';
+  if (unit.ramp) return (unit.ramp.direction === 'in' ? 'Loading ' : 'Unloading ') + unit.passengers.length + '/4';
+  if (unit.type === 'apc' && unit.passengers.length) return unit.passengers.length + '/4 aboard';
   if (unit.prone && unit.suppression > .5) return 'Pinned';
   if (unit.engaging) return 'Engaging';
   if (unit.waiting === 'formation') return 'Regrouping';

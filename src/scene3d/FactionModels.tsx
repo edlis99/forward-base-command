@@ -1,3 +1,6 @@
+import { rampPose } from './rampPose';
+import { dressInfantry } from './fieldKit';
+import { HATCH, SILL } from '../game/rampGeometry';
 import { MODEL_SIZE } from './worldScale';
 import React, { Suspense, useEffect, useMemo, useRef } from 'react';
 import { Canvas, createPortal, useFrame } from '@react-three/fiber';
@@ -18,9 +21,9 @@ import { CELL_SIZE } from '../game/constants';
 const asset = (name: string) => `${import.meta.env.BASE_URL}assets/factions/${name}.glb`;
 const FACTION_MODEL_PATHS = {
   aster: { infantry: asset('aster-rifleman-detailed'), tank: asset('tank-hull') },
-  vostran: { infantry: asset('union-rifleman'), tank: asset('tank-hull') },
+  vostran: { infantry: asset('aster-rifleman-detailed'), tank: asset('tank-hull') },
 };
-/** The Quaternius soldier's animation set also drives the Aster (Mixamo-rigged) soldier. */
+/** The Quaternius soldier's animation set also drives both Mixamo-rigged soldiers. */
 const ANIMATION_SOURCE = asset('union-rifleman');
 /** Where in the combat roll the soldier lies flat, arms forward: held as the prone / in-cover pose. */
 const PRONE_AT = .16;
@@ -66,36 +69,17 @@ function templateFor(scene: THREE.Group, faction: FactionId, type: 'infantry' | 
   if (!variants) { variants = new Map(); templates.set(scene, variants); }
   const key = `${faction}/${type}`;
   if (variants.has(key)) return variants.get(key)!;
-  const f = FACTIONS[faction], source = clone(scene) as THREE.Group;
-  const materials = new Map<THREE.Material, THREE.Material>();
+  const source = clone(scene) as THREE.Group;
+  if (type === 'infantry') dressInfantry(source, faction);
   source.traverse(object => {
     if (!(object instanceof THREE.Mesh)) return;
     object.castShadow = true; object.receiveShadow = true;
-    const isArray = Array.isArray(object.material);
-    const recoloured = (isArray ? object.material as THREE.Material[] : [object.material as THREE.Material]).map(original => {
-      if (materials.has(original)) return materials.get(original)!;
-      const material = original.clone() as THREE.MeshStandardMaterial;
-      if (material.color) {
-        const name = material.name.toLowerCase();
-        if (type === 'tank') {
-          // Original olive hull panels; leave tracks, optics and rubber dark.
-          if (/001|005/.test(name)) material.color.set(f.armor);
-        } else if (faction === 'aster') {
-          if (/003|soldier_clothes|soldier_fabric/i.test(name)) material.color.set(f.uniform);
-          if (/002|soldier_armor|soldier_elements/i.test(name)) material.color.set(f.kit);
-          if (/soldier_metal|soldier_iron/i.test(name)) material.metalness = 0.6;
-        } else {
-          if (name === 'swat') material.color.set(f.uniform);
-          if (name === 'swat_black') material.color.set(f.kit);
-        }
-        material.roughness = 0.9;
-      }
-      materials.set(original, material);
-      return material;
-    });
-    object.material = isArray ? recoloured : recoloured[0];
+    if (type !== 'tank') return;
+    const material = object.material.clone() as THREE.MeshStandardMaterial;
+    if (/001|005/.test(material.name)) material.color.set(FACTIONS[faction].armor);
+    material.roughness = .9;
+    object.material = material;
   });
-  // The tank's turret is cut out of the single hull mesh so it can turn on its own.
   if (type === 'tank') splitTurret(source);
   // Sample the gun-ready animation before measuring a skinned character.
   if (type === 'infantry' && animations.length) {
@@ -107,9 +91,8 @@ function templateFor(scene: THREE.Group, faction: FactionId, type: 'infantry' | 
   // Simulation yaw zero faces +X. Each source model has its own forward axis:
   // the tank's gun points along -X in its file (measured from the GLB), so it
   // turns half round; the riflemen face +-Z and turn a quarter.
-  // The Aster soldier's own file faces the other way, but its retargeted clips
-  // turn it to face like the Vostran soldier whose motion they come from.
-  source.rotation.y += type === 'tank' ? Math.PI : faction === 'aster' && !animations.length ? -Math.PI / 2 : Math.PI / 2;
+  // The retargeted clips turn both soldiers to the source motion's axis.
+  source.rotation.y += type === 'tank' ? Math.PI : !animations.length ? -Math.PI / 2 : Math.PI / 2;
   oriented.add(source); oriented.updateMatrixWorld(true);
   const bounds = new THREE.Box3().setFromObject(oriented, true);
   const size = bounds.getSize(new THREE.Vector3());
@@ -128,10 +111,10 @@ function templateFor(scene: THREE.Group, faction: FactionId, type: 'infantry' | 
   return result;
 }
 
-/** One Aster clip set per loaded pair: the Quaternius clips baked onto the Mixamo skeleton. */
+/** One clip set per loaded pair: the Quaternius clips baked onto the Mixamo skeleton. */
 const retargeted = new WeakMap<THREE.Object3D, THREE.AnimationClip[]>();
-function infantryClips(faction: FactionId, own: { scene: THREE.Group; animations: THREE.AnimationClip[] }, source: { scene: THREE.Group; animations: THREE.AnimationClip[] }) {
-  if (faction !== 'aster' || own.animations.length) return own.animations;
+function infantryClips(own: { scene: THREE.Group; animations: THREE.AnimationClip[] }, source: { scene: THREE.Group; animations: THREE.AnimationClip[] }) {
+  if (own.animations.length) return own.animations;
   let clips = retargeted.get(own.scene);
   if (!clips) {
     clips = retargetClips(clone(own.scene), clone(source.scene), source.animations, QUATERNIUS_TO_MIXAMO);
@@ -145,6 +128,7 @@ const proneOffsets = new WeakMap<THREE.AnimationClip, THREE.Vector3>();
 function proneOffset(model: THREE.Object3D, roll: THREE.AnimationClip) {
   let offset = proneOffsets.get(roll);
   if (!offset) {
+    model = clone(model);
     const mixer = new THREE.AnimationMixer(model);
     const action = mixer.clipAction(roll); action.play(); mixer.setTime(roll.duration * PRONE_AT);
     model.updateMatrixWorld(true);
@@ -160,9 +144,8 @@ function proneOffset(model: THREE.Object3D, roll: THREE.AnimationClip) {
 const san = THREE.PropertyBinding.sanitizeNodeName;
 
 /**
- * Soldier: an animation state machine over the Quaternius clip set (the Aster
- * soldier gets the same clips retargeted to its skeleton). The legs play the
- * walk, run, strafe or back-pedal clip matching the direction of travel, at
+ * Both uniforms share the BAMEN skeleton and retargeted Quaternius clips.
+ * The legs play the walk, run, strafe or back-pedal clip matching the direction of travel, at
  * the speed where the planted feet stay put (measured from each clip's
  * stride). The clips hold a pistol one-handed; their arms are re-baked once
  * at load to hold the rifle in both hands (at low ready, across the chest on
@@ -174,21 +157,22 @@ const san = THREE.PropertyBinding.sanitizeNodeName;
 function ImportedInfantry({ faction, unit, scale = 1 }: { faction: FactionId; unit?: Unit; scale?: number }) {
   const loaded = useGLTF(FACTION_MODEL_PATHS[faction].infantry);
   const source = useGLTF(ANIMATION_SOURCE);
-  const raw = useMemo(() => infantryClips(faction, loaded, source), [faction, loaded, source]);
+  const raw = useMemo(() => infantryClips(loaded, source), [loaded, source]);
   const template = useMemo(() => templateFor(loaded.scene, faction, 'infantry', raw), [loaded, faction, raw]);
-  const { clips, grip } = useMemo(() => bakeRifleHold(template, raw, SOLDIER_RIGS[faction]), [template, raw, faction]);
+  const { clips, grip } = useMemo(() => bakeRifleHold(template, raw, SOLDIER_RIGS.aster), [template, raw]);
   const model = useMemo(() => clone(template), [template]);
   const poseRef = useRef<THREE.Group>(null);
+  const incline = useMemo(() => rampPose(model), [model]);
   // The rifle in the right hand, as the baked arms hold it.
   const mount = useMemo(() => {
-    const wrist = model.getObjectByName(san(SOLDIER_RIGS[faction].right[2]));
+    const wrist = model.getObjectByName(san(SOLDIER_RIGS.aster.right[2]));
     if (!wrist) return null;
     const m = new THREE.Group();
     m.name = 'rifle-mount';
     m.position.copy(grip.position); m.quaternion.copy(grip.quaternion); m.scale.copy(grip.scale);
     wrist.add(m);
     return m;
-  }, [model, faction, grip]);
+  }, [model, grip]);
   useEffect(() => () => { mount?.removeFromParent(); }, [mount]);
   const anim = useMemo(() => {
     const mixer = new THREE.AnimationMixer(model);
@@ -202,7 +186,7 @@ function ImportedInfantry({ faction, unit, scale = 1 }: { faction: FactionId; un
     };
     const roll = get('Roll');
     const prone = roll ? mixer.clipAction(roll) : null;
-    const offset = roll ? proneOffset(clone(model), roll) : new THREE.Vector3();
+    const offset = roll ? proneOffset(model, roll) : new THREE.Vector3();
     const idle = action('Idle_Gun') ?? action('Idle_Gun_Pointing') ?? (clips[0] ? mixer.clipAction(clips[0]) : null);
     if (idle) {
       idle.play();
@@ -210,7 +194,7 @@ function ImportedInfantry({ faction, unit, scale = 1 }: { faction: FactionId; un
       idle.time = unit ? phaseFor(unit.id) * idle.getClip().duration : 0;
       mixer.update(0);
     }
-    const feet = SOLDIER_RIGS[faction].feet;
+    const feet = SOLDIER_RIGS.aster.feet;
     const stride = (a: THREE.AnimationAction | null, axis: 'x' | 'z') => a ? strideSpeed(model, a.getClip(), feet, axis) : .45;
     const walk = action('Walk'), run = action('Run'), runShoot = action('Run_Shoot');
     const back = action('Run_Back'), leftward = action('Run_Left'), rightward = action('Run_Right');
@@ -224,7 +208,7 @@ function ImportedInfantry({ faction, unit, scale = 1 }: { faction: FactionId; un
     };
     // unit is read for its starting fire/damage times only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [model, clips, faction]);
+  }, [model, clips]);
   useEffect(() => () => { anim.mixer.stopAllAction(); anim.mixer.uncacheRoot(model); }, [anim, model]);
   useFrame((_, dt) => {
     const a = anim, step = animStep(dt);
@@ -237,7 +221,7 @@ function ImportedInfantry({ faction, unit, scale = 1 }: { faction: FactionId; un
       if (unit.lastDamageTime !== a.lastHit) { a.lastHit = unit.lastDamageTime; a.hitAt = now; }
     }
     // Ground speed in model units per second (the unit group scales the 0.27-tall model by `scale`).
-    const speed = unit?.alive && unit.targetPos && !unit.waiting && !unit.engaging && !unit.prone
+    const speed = unit?.alive && (unit.targetPos || unit.transfer) && !unit.waiting && !unit.engaging && !unit.prone
       ? Math.hypot(unit.vel.x, unit.vel.y) : 0;
     const v = speed / CELL_SIZE / Math.max(.01, scale);
     const moving = speed > 1;
@@ -247,6 +231,7 @@ function ImportedInfantry({ faction, unit, scale = 1 }: { faction: FactionId; un
     if (a.running ? v < .27 : v > .3) a.running = !a.running;
     let want = a.idle, restart = false;
     if (unit && !unit.alive && a.death) want = a.death;
+    else if (unit?.transfer && moving) want = (unit.transfer.lift > 0 ? a.walk : a.run) ?? a.walk ?? a.idle;
     else if (down && a.prone) want = a.prone;
     else if (now - a.hitAt < .45 && a.hit) want = a.hit;
     else if (moving) {
@@ -274,15 +259,20 @@ function ImportedInfantry({ faction, unit, scale = 1 }: { faction: FactionId; un
     const natural = a.speeds.get(want);
     if (natural) {
       const backwards = want === a.walk && Math.abs(rel) > 2.2;
-      const ts = Math.min(want === a.walk ? 1.7 : 3.2, Math.max(want === a.walk ? .45 : .6, v / natural));
+      const ts = Math.min(want === a.walk ? (unit?.transfer ? 2.25 : 1.7) : 3.2, Math.max(want === a.walk ? .45 : .6, v / natural));
       want.timeScale = backwards ? -ts : ts;
     }
+    incline.restore();
     a.mixer.update(step);
     // The held prone frame comes from a moving roll: centre it on the unit and lay it on the ground.
     const pose = poseRef.current;
     if (pose) {
       const k = Math.min(1, step * 6), proneNow = want === a.prone;
       pose.position.lerp(proneNow ? a.offset : ZERO, k);
+      if (unit?.transfer) {
+        const recoil = Math.max(0, 1 - (now - a.hitAt) / .24);
+        incline.apply(drawPose(unit).lift ?? unit.transfer.lift, unit.transfer.direction === 'in', recoil, scale);
+      }
     }
     // Each shot kicks the rifle back and up in the hands for a moment.
     if (!mount || (!shot && a.recoil === 0)) return;
@@ -361,12 +351,14 @@ function Carrier({ faction, unit, aimAt, scale = .6, wrecked }: { faction: Facti
     g.translate(0, 0, -0.155); g.computeVertexNormals(); return g;
   }, [eastern]);
   useEffect(() => () => hull.dispose(), [hull]);
+  const ramp = useRef<THREE.Mesh>(null);
   const wheels = useRef<(THREE.Mesh | null)[]>([]), station = useRef<THREE.Group>(null);
   const state = useRef({ roll: 0, yaw: 0 });
   useFrame((_, dt) => {
     if (wrecked || !unit) return;
     const s = state.current, step = animStep(dt);
     // Wheel radius .087 model units; unit speed px/s -> cells/s -> model units/s.
+    if (ramp.current) ramp.current.rotation.z = drawPose(unit).rampAngle ?? unit.ramp?.angle ?? 0;
     const forward = (unit.vel.x * Math.cos(unit.facing) + unit.vel.y * Math.sin(unit.facing)) / CELL_SIZE / scale;
     s.roll -= forward * step / .087;
     for (const w of wheels.current) if (w) w.rotation.z = s.roll;
@@ -383,6 +375,8 @@ function Carrier({ faction, unit, aimAt, scale = .6, wrecked }: { faction: Facti
         geometry={bodyGeometry(faction, 'hub')} material={bodyMaterial} dispose={null} castShadow receiveShadow
         ref={el => { wheels.current[i * 2 + (side + 1) / 2] = el; }} />))}
     <CarrierDetails faction={faction} />
+    <mesh name="rear-ramp" ref={ramp} geometry={bodyGeometry(faction, 'ramp')} material={bodyMaterial}
+      position={[-HATCH / .6, SILL / .6, 0]} castShadow receiveShadow dispose={null} />
     <group ref={station} position={[cx, 0, 0]}><group position={[-cx, 0, 0]}><CarrierTurretDetails faction={faction} /></group></group>
   </group>;
 }
@@ -494,7 +488,7 @@ export function TacticalModel({ faction, unit }: { faction: FactionId; unit: Uni
   useFrame((_, dt) => {
     const model = ref.current;
     if (!model || part !== 'infantry') return;
-    const speed = unit.targetPos && !unit.waiting && !unit.engaging ? Math.hypot(unit.vel.x, unit.vel.y) : 0;
+    const speed = (unit.targetPos || unit.transfer) && !unit.waiting && !unit.engaging ? Math.hypot(unit.vel.x, unit.vel.y) : 0;
     const step = animStep(dt);
     stride.current += step * speed * .74;
     const prone = unit.prone || (unit.inCover && !unit.targetPos);
@@ -511,6 +505,6 @@ export function FactionPreview({ faction }: { faction: FactionId }) {
     <ambientLight intensity={1.4} /><directionalLight position={[2, 4, 3]} intensity={3} />
     <group position={[-.45, -.14, .02]} rotation={[0, -.16, 0]}><FactionUnitModel faction={faction} type="tank" /></group>
     <group position={[.47, -.16, -.18]} rotation={[0, -.13, 0]} scale={.86}><FactionUnitModel faction={faction} type="apc" /></group>
-    <group position={[.22, -.15, .31]} scale={1.45} rotation={[0, -.6, 0]}><FactionUnitModel faction={faction} type="infantry" /></group>
+    <group position={[.22, -.15, .31]} scale={2.2} rotation={[0, -.6, 0]}><FactionUnitModel faction={faction} type="infantry" /></group>
   </Canvas>;
 }

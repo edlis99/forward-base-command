@@ -4,7 +4,7 @@ import { CELL_SIZE } from '../game/constants';
 import type { GameState, InputState, Unit } from '../game/types';
 
 /** Draw between the last two completed ticks. Game orders, physics and saved games always see the real units. */
-interface Sample { x: number; y: number; facing: number }
+interface Sample { x: number; y: number; facing: number; lift?: number; rampAngle?: number; aboard?: boolean }
 interface Motion { previous: Sample; draw: Sample }
 const motions = new WeakMap<Unit, Motion>();
 
@@ -53,7 +53,13 @@ export function drawPose(unit: Unit): Sample {
 export function blendPose(out: Sample, from: Sample, unit: Unit, alpha: number) {
   const dx = unit.pos.x - from.x, dy = unit.pos.y - from.y;
   // Do not sweep across the map on unloading, relocation or respawn.
-  if (dx * dx + dy * dy > (CELL_SIZE * .5) ** 2 || !unit.alive || unit.insideOf) alpha = 1;
+  if (dx * dx + dy * dy > (CELL_SIZE * .5) ** 2 || !unit.alive || unit.insideOf || from.aboard) alpha = 1;
+  const height = from.lift ?? 0;
+  out.lift = height + ((unit.transfer?.lift ?? 0) - height) * alpha;
+  if (unit.type === 'apc') {
+    const angle = from.rampAngle ?? 0;
+    out.rampAngle = angle + ((unit.ramp?.angle ?? 0) - angle) * alpha;
+  }
   out.x = from.x + dx * alpha;
   out.y = from.y + dy * alpha;
   const delta = unit.facing - from.facing;
@@ -93,7 +99,7 @@ export class BattleFrame {
           motions.set(u, motion);
         }
         const p = motion.previous;
-        p.x = u.pos.x; p.y = u.pos.y; p.facing = u.facing;
+        p.x = u.pos.x; p.y = u.pos.y; p.facing = u.facing; p.aboard = !!u.insideOf; p.lift = u.transfer?.lift ?? 0; p.rampAngle = u.ramp?.angle ?? 0;
       }
       // update applies timeScale itself. The tick remains 50 ms in game time at every speed.
       update(state, input, TICK_DT / scale);

@@ -515,6 +515,9 @@ function UnitsLayer({ gameStateRef, inputRef }: { gameStateRef: React.MutableRef
   const blipRefs = useRef<Map<string, THREE.Mesh>>(new Map());
   const [, forceRender] = React.useReducer((n) => n + 1, 0);
   const knownIdsRef = useRef<string>('');
+  // Keep the expensive animated rigs near the viewport. The extra margin
+  // on exit avoids remounting skeletons at a stationary screen edge.
+  const detailedIds = useRef(new Set<string>());
   // When each unit was first seen dead (game seconds): fallen soldiers and wrecks stay on the field a while.
   const deathAtRef = useRef<Map<string, number>>(new Map());
   // Smoothed hull pitch/roll of ground vehicles following the terrain.
@@ -537,11 +540,16 @@ function UnitsLayer({ gameStateRef, inputRef }: { gameStateRef: React.MutableRef
       // Units already dead when the battlefield first renders are not replayed.
       deathAtRef.current.set(u.id, knownIdsRef.current === '' ? -1e9 : now);
     }
-    const ids = state.units.filter(u => u.alive || showFallen(u, now)).map(u => `${u.id}:${u.insideOf ?? ''}:${u.alive ? 1 : 0}`).join(',');
+    const ids = state.units.filter(u => u.alive || showFallen(u, now)).map(u => {
+      const near = detailed && !u.insideOf && (u.team === 'player' || u.spottedByEnemy) &&
+        visibleGround.contains(u.pos.x / S, u.pos.y / S, detailedIds.current.has(u.id) ? 5 : 2);
+      if (near) detailedIds.current.add(u.id);
+      else detailedIds.current.delete(u.id);
+      return `${u.id}:${u.insideOf ?? ''}:${u.ramp ? 1 : 0}:${u.alive ? 1 : 0}:${near ? 1 : 0}`;
+    }).join(',');
     if (ids !== knownIdsRef.current) {
       knownIdsRef.current = ids;
       forceRender();
-      return;
     }
     const t = now;
     const pulse = 1.0 + Math.sin(t * 6) * 0.08;
@@ -554,7 +562,11 @@ function UnitsLayer({ gameStateRef, inputRef }: { gameStateRef: React.MutableRef
         const ref = unitRefs.current.get(u.id);
         if (!ref) continue;
         const age = now - (deathAtRef.current.get(u.id) ?? now);
-        if (u.type === 'infantry') ref.position.y = surfaceY(u.pos.x / S, u.pos.y / S) - Math.max(0, age - (FALLEN_SECONDS - 3)) / 3 * .12;
+        if (u.type === 'infantry') {
+          const lift = (ref.userData.rampLift ?? 0) * Math.max(0, 1 - (age / .32) ** 2);
+          ref.position.set(u.pos.x / S, surfaceY(u.pos.x / S, u.pos.y / S) + lift -
+            Math.max(0, age - (FALLEN_SECONDS - 3)) / 3 * .12, u.pos.y / S);
+        }
         ref.visible = u.team === 'player' || u.spottedByEnemy;
         for (const m of [selRefs, previewRefs, hoverRefs, suppRefs, blipRefs]) { const o = m.current.get(u.id); if (o) o.visible = false; }
         continue;
@@ -603,7 +615,8 @@ function UnitsLayer({ gameStateRef, inputRef }: { gameStateRef: React.MutableRef
         // so feet and wheels never lag behind the slope they are traversing.
         const sink = ref.userData.sink ?? 0;
         ref.userData.sink = sink + ((inTrench ? -.08 : 0) - sink) * k;
-        ref.position.y = gY + ref.userData.sink;
+        ref.userData.rampLift = pose.lift ?? u.transfer?.lift ?? 0;
+        ref.position.y = gY + ref.userData.sink + ref.userData.rampLift;
         // Digging crouch: squash + slight bob — tweened too. Prone and in-cover
         // soldiers now lie down in their animation instead of being squashed.
         const isDigging = u.order === 'entrench';
@@ -671,12 +684,14 @@ function UnitsLayer({ gameStateRef, inputRef }: { gameStateRef: React.MutableRef
         <group
           key={u.id}
           ref={(el) => { if (el) unitRefs.current.set(u.id, el); else unitRefs.current.delete(u.id); }}
-          position={[u.pos.x / S, surfaceY(u.pos.x / S, u.pos.y / S), u.pos.y / S]}
+          position={[u.pos.x / S, surfaceY(u.pos.x / S, u.pos.y / S) + (u.transfer?.lift ?? 0), u.pos.y / S]}
+          rotation={[0, -u.facing, 0]}
+          visible={u.team === 'player' || u.spottedByEnemy}
         >
           {/* The hull and its contact shadow pitch and roll with the ground; the rings stay on it. */}
           <group ref={(el) => { if (el) tiltRefs.current.set(u.id, el); else tiltRefs.current.delete(u.id); }}>
             <group scale={UNIT_SCALE[u.type]}>
-              {detailed || !u.alive || u.type === 'helicopter'
+              {detailedIds.current.has(u.id) || !!u.ramp || !u.alive || u.type === 'helicopter'
                 ? <FactionUnitModel faction={factionFor(state, u.team).id} type={u.type} unit={u}
                     aimAt={aimAt} scale={UNIT_SCALE[u.type]} wrecked={!u.alive} />
                 : <TacticalModel faction={factionFor(state, u.team).id} unit={u} />}
@@ -1376,7 +1391,7 @@ function DistantHills() {
 }
 
 // Distances in cells, from a street close-up to the regional overview.
-const MIN_ZOOM = 1.6, MAX_ZOOM = 400;
+const MIN_ZOOM = .68, MAX_ZOOM = 400;
 
 /** Screen corners for the minimap's view outline: [x in NDC, top edge?], clockwise from the top left. */
 const VIEW_CORNERS: [number, boolean][] = [[-1, true], [1, true], [1, false], [-1, false]];
@@ -1454,7 +1469,7 @@ function CameraRig({ stream, inputRef, gameStateRef, inset, tilt }: { tilt: Reac
       targetRef.current.z = anchor.z + (targetRef.current.z - anchor.z) * k;
     }
     // Panning speed follows the zoom: a few cells a second fully in, quick far out.
-    const sp = Math.min(4 + distRef.current * .9, 20 + distRef.current * .45) * Math.min(dt, .1);
+    const sp = Math.min(distRef.current * 2.4, 4 + distRef.current * .9, 20 + distRef.current * .45) * Math.min(dt, .1);
     if (keys.has('home')) {
       const selected = gameStateRef.current.units.filter(u => u.alive && u.team === 'player' && u.selected && !u.insideOf);
       const focus = selected.length ? selected : gameStateRef.current.units.filter(u => u.alive && u.team === 'player' && !u.insideOf);
@@ -1489,7 +1504,7 @@ function CameraRig({ stream, inputRef, gameStateRef, inset, tilt }: { tilt: Reac
       }
       const camX = x - fx * back, camZ = z - fz * back;
       // Stay above hills even at the closest zoom.
-      const floor = surfaceY(camX, camZ) + Math.min(1.5, .4 + distance * .25);
+      const floor = surfaceY(camX, camZ) + Math.min(1.5, .12 + distance * .38);
       const eye = Math.max(ty + height, floor);
       const y = distance < 10 ? clearRoofs(gameStateRef.current.terrain, camX, camZ, eye, surfaceY) : eye;
       camera.position.set(camX, y, camZ);
@@ -1499,7 +1514,7 @@ function CameraRig({ stream, inputRef, gameStateRef, inset, tilt }: { tilt: Reac
     };
     const d = stream.position(camera, before, distRef.current, place, wanted !== oldTilt);
     distRef.current = d;
-    if (scene.fog instanceof THREE.Fog) { scene.fog.near = d * .68 + 2; scene.fog.far = d * 3.45 + 26; }
+    if (scene.fog instanceof THREE.Fog) { scene.fog.near = d * .72 + 1; scene.fog.far = d * 2.48 + 19; }
     // Minimap, culling and picking all use the displayed view.
     visibleGround.fit(camera);
     const top = 1 - 2 * Math.min(44, size.height / 2) / size.height, bottom = 1 - 2 * Math.max(44, size.height - inset) / size.height;
@@ -1580,7 +1595,7 @@ function SunLight({ mapSize }: { mapSize: number }) {
       <directionalLight
         ref={ref}
         position={[W / 2 + 120, 190, H / 2 + 90]}
-        intensity={2.38} color="#fff0db"
+        intensity={2.65} color="#ffebce"
         castShadow
         shadow-mapSize-width={mapSize} shadow-mapSize-height={mapSize}
         shadow-bias={-0.0003} shadow-normalBias={0.02}
@@ -1659,13 +1674,13 @@ const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, input
           <Sky distance={3600} sunPosition={[SUN_DIR[0], SUN_DIR[1], SUN_DIR[2]]} turbidity={7} rayleigh={1.1} mieCoefficient={0.006} mieDirectionalG={0.86} />
         </group>
         {/* Sky/bounce fill: enough to keep shade readable, low enough that shapes have form */}
-        <hemisphereLight args={['#cde3ff', '#978770', 1.06]} />
-        <ambientLight intensity={0.19} />
+        <hemisphereLight args={['#c2dbff', '#b19b7c', 1.12]} />
+        <ambientLight intensity={0.15} />
         {/* Shadows follow the camera across the expanded region. */}
         <SunLight key={mapSize} mapSize={mapSize} />
 
         {/* Cool counter-light from the opposite side to lift shadow interiors */}
-        <directionalLight position={[-50, 40, -35]} intensity={0.34} color="#abc2d9" />
+        <directionalLight position={[-50, 40, -35]} intensity={0.47} color="#abc2d9" />
 
         <BattleDriver gameStateRef={gameStateRef} inputRef={inputRef} running={running} />
         <UnitBadgePositions inset={inset} gameStateRef={gameStateRef} elements={unitBadges} />

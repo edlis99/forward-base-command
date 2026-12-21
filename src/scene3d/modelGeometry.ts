@@ -1,8 +1,9 @@
+import { DEPTH, SILL } from '../game/rampGeometry';
 import * as THREE from 'three';
 import { FACTIONS, type FactionId } from '../game/factions';
 
 type XYZ = [number, number, number];
-type Part = 'tank' | 'tankTop' | 'apc' | 'apcTop' | 'hub' | 'helicopter' | 'infantry' | 'tankSmall' | 'apcSmall';
+type Part = 'tank' | 'tankTop' | 'apc' | 'ramp' | 'apcTop' | 'hub' | 'helicopter' | 'infantry' | 'tankSmall' | 'apcSmall';
 
 /**
  * Bake the rigid pieces of each model together once. Only parts that move
@@ -150,8 +151,17 @@ export function bodyGeometry(faction: FactionId, part: Part) {
       b.box([-.288,roof+.009,s*.068], [.086,.043,.081], cloth);
       for (const x of [-.308,-.266]) b.box([x,roof+.009,s*.068], [.009,.045,.083], kit);
     }
-    b.box([-.365,.166,0], [.012,.132,.195], kit);
-    b.box([-.373,.166,0], [.006,.105,.168], base);
+    // Recessed rear opening and rubber seals behind the hinged ramp.
+    const lintel = roof - .012;
+    const centre = (lintel + .101) / 2;
+    b.box([-.361,centre,0], [.005,lintel-.101,.185], '#101411');
+    b.box([-.322,lintel,0], [.092,.013,.202], base);
+    for (const s of sides) {
+      b.box([-.321,centre,.096*s], [.09,lintel-.101,.011], base);
+      b.box([-.366,centre,.096*s], [.013,lintel-.101,.011], seam);
+      b.box([-.36,.222,.125*s], [.011,.014,.026], '#d49b44');
+      b.disc([-.363,.103,.08*s],.011,.036,kit,across);
+    }
     b.box([-.105,roof+.01,-.065], [.164,.006,.093], seam);
     for (let i = 0; i<9; i++) b.box([-.177+i*.018,roof+.015,-.065], [.008,.006,.089], edge);
     b.disc([-.115,roof+.012,.066],.054,.01,kit);
@@ -162,6 +172,16 @@ export function bodyGeometry(faction: FactionId, part: Part) {
       b.box([.305,roof-(roof-.18)*.30+.009,z], [.047,.013,.067], glass,[0,0,angle]);
       b.box([.3,roof-(roof-.18)*.30+.021,z], [.006,.004,.062], lens,[0,0,angle]);
     }
+  } else if (part === 'ramp') {
+    const length = Math.hypot(DEPTH, SILL) / .6;
+    b.box([0,length/2,0],[.013,length,.177],base);
+    b.box([.007,length/2,0],[.004,length-.012,.16],seam);
+    for (let i=1;i<=8;i++) b.box([.011,i*length/9,0],[.004,.005,.154],edge);
+    for (const s of sides) {
+      b.box([-.009,length/2,s*.073],[.007,length-.018,.009],kit);
+      b.box([-.012,length*.67,s*.056],[.012,.025,.01],seam);
+    }
+    b.box([-.012,.122,0],[.012,.009,.05],kit);
   } else if (part === 'apcTop') {
     b.disc([.085,roof+.019,0],.079,.024,seam);
     b.shell([.085,roof+.054,0], [.154,.064,.143],base,west ? .018:.043,.2);

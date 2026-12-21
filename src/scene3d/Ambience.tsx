@@ -150,7 +150,7 @@ export function AmbientSound({ gameStateRef }: { gameStateRef: React.MutableRefO
   }, []);
   useFrame(() => {
     const right = camera.matrixWorld.elements;
-    audio.current?.update(gameStateRef.current, viewFocus(camera, focus.current), right[0], right[2], camera.position.y);
+    audio.current?.update(gameStateRef.current, viewFocus(camera, focus.current), right[0], right[2], Math.max(0, camera.position.y - (camera.userData.focusY ?? 0)));
   });
   return null;
 }

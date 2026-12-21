@@ -1,9 +1,9 @@
 import { CommandMarkerType, FormationType, GameState, PlayerSquad, Position, Stance, Team, Unit } from './types';
-import { canDigHere, getTerrainAt, isFootprintPassable } from './terrain';
+import { canDigHere, getTerrainAt } from './terrain';
 import { clearUnitOrders, distance, setDestination } from './units';
 import { isVisibleTo } from './awareness';
 import { issueSquadMove } from './playerSquads';
-import { selectUnits } from './selection';
+import { startUnload } from './transport';
 import { coverLabel, occupyCover } from './cover';
 import { deployRadio, layOutSpawn } from './fob';
 import { CELL_SIZE } from './constants';
@@ -137,7 +137,8 @@ export function applyCommand(state: GameState, team: Team, cmd: Command): Comman
     case 'board': {
       const apc = state.units.find(u => u.id === cmd.apcId);
       if (!apc || !apc.alive || apc.team !== team || apc.type !== 'apc') return fail('invalid transport');
-      const units = owned(state, team, cmd.unitIds).filter(u => u.type === 'infantry' && u.id !== apc.id);
+      if (apc.ramp) return fail('APC ramp busy');
+      const units = owned(state, team, cmd.unitIds).filter(u => u.type === 'infantry' && !u.transfer && u.id !== apc.id);
       if (!units.length) return fail('no infantry to board');
       // Four seats: the nearest soldiers take those still free.
       const inbound = () => state.units.filter(u => u.alive && !u.insideOf && u.boardTarget === apc.id);
@@ -192,43 +193,14 @@ export function applyCommand(state: GameState, team: Team, cmd: Command): Comman
     }
 
     case 'disembark': {
-      const cs = state.cellSize;
       const apcs = owned(state, team, cmd.unitIds).filter(u => u.type === 'apc');
       if (!apcs.length) return fail('no transports');
       for (const apc of apcs) {
+        if (apc.ramp) continue;
         for (const unit of state.units.filter(u => u.boardTarget === apc.id)) clearUnitOrders(unit);
-        let unloaded = 0;
-        const dismounted: string[] = [];
-        for (const id of [...apc.passengers]) {
-          const passenger = state.units.find(u => u.id === id && u.alive && u.insideOf === apc.id);
-          if (!passenger) { apc.passengers = apc.passengers.filter(pid => pid !== id); continue; }
-          let destination: Position | null = null;
-          const gx = Math.floor(apc.pos.x / cs), gy = Math.floor(apc.pos.y / cs);
-          search: for (let r = 1; r <= 5; r++) {
-            for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
-              if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
-              if (!isFootprintPassable(state.terrain, gx + dx, gy + dy, false, false)) continue;
-              const pos = { x: (gx + dx + 0.5) * cs, y: (gy + dy + 0.5) * cs };
-              if (state.units.some(u => u.alive && !u.insideOf && u.type !== 'helicopter' && distance(u.pos, pos) < cs)) continue;
-              destination = pos;
-              break search;
-            }
-          }
-          if (!destination) continue; // Keep passengers aboard if no safe exit exists.
-          clearUnitOrders(passenger);
-          passenger.insideOf = null;
-          passenger.pos = destination;
-          passenger.homePos = { ...destination };
-          passenger.facing = apc.facing;
-          passenger.order = 'hold_position';
-          apc.passengers = apc.passengers.filter(pid => pid !== id);
-          dismounted.push(passenger.id);
-          unloaded++;
-        }
-        // Unloading a selected APC: the soldiers join the selection and hold
-        // where they got out, ready for their next order.
-        if (team === 'player' && apc.selected && dismounted.length) selectUnits(state, dismounted, 'add');
-        state.eventLog.unshift({ message: unloaded ? `APC unloaded ${unloaded} infantry` : 'APC: no safe dismount space or no passengers', time: state.time, type: 'info' });
+        const count = startUnload(state, apc);
+        if (count) pushMarker(state, 'board', apc.pos, team);
+        state.eventLog.unshift({ message: count ? `APC unloading ${count} infantry` : 'APC: no safe dismount space or no passengers', time: state.time, type: 'info' });
       }
       return { ok: true };
     }

@@ -71,6 +71,8 @@ export interface Unit {
   passengers: string[]; insideOf: string | null;
   /** Vehicle the unit is walking toward to mount (cleared on board/abort). */
   boardTarget: string | null;
+  transfer?: import('./transport').Transfer;
+  ramp?: import('./transport').Ramp;
   /** Start digging after the current trench-line move finishes. */
   digOnArrive?: boolean;
   holdOnArrive?: boolean;
@@ -173,6 +175,8 @@ export interface Projectile {
   from: Position; to: Position; timer: number; hit: boolean; crit: boolean; team: Team;
   /** Who fired and at what (for drawing tracers and flashes at muzzle and target height). */
   shooter?: UnitType; targetType?: UnitType;
+  /** Height of the target's feet on the ramp at the instant of the shot, in cells. */
+  targetLift?: number;
   /** Seconds the round is in the air in all (its timer at the start), so the scene can tell how far along it is. */
   life?: number;
 }

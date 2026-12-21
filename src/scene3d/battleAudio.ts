@@ -1,136 +1,211 @@
 import { CELL_SIZE } from '../game/constants';
-import type { GameState, Position } from '../game/types';
+import type { CommandMarkerType, GameState, Position, Unit } from '../game/types';
+import { selectionEvent } from '../game/selection';
 import { isMuted, subscribeAudio } from './audioPreference';
+import { lengths, reflections, synthCue, type Cue, type Radio } from './soundBank';
+export { synthCue } from './soundBank';
 
 /** Position effects in the camera's right/left frame, including after rotating the view. */
 export function spatialMix(dx: number, dz: number, rightX: number, rightZ: number) {
   const d = Math.hypot(dx, dz);
   return {
-    pan: Math.max(-.9, Math.min(.9, (dx * rightX + dz * rightZ) / Math.max(12, d))),
-    gain: 1 / (1 + (d / 28) ** 2),
-    delay: Math.min(.32, d / 285),
-    cutoff: 480 + 7400 / (1 + d / 13),
+    pan: Math.max(-.9, Math.min(.9, (dx * rightX + dz * rightZ) / Math.max(2.4, d))),
+    gain: 1 / (1 + (d / 18) ** 2),
+    delay: Math.min(.58, d / 65),
+    cutoff: 480 + 10900 / (1 + d / 9),
   };
 }
 
-const lengths = { light: .32, heavy: .76, blast: 1.32, command: .11, motor: 1 } as const;
-type Cue = keyof typeof lengths;
-
-/** Build a short mono sample once per cue. The mixer can then reuse it for even a very busy scene. */
-export function synthCue(cue: Cue, rate: number) {
-  const data = new Float32Array(Math.round(rate * lengths[cue]));
-  let seed = 8723, low = 0, middle = 0;
-  const tau = 2 * Math.PI;
-  for (let i = 0; i < data.length; i++) {
-    const t = i / rate, envelope = Math.min(1, t * 850, (lengths[cue] - t) * 55);
-    if (cue === 'motor') {
-      // Integral cycles avoid a click when the motor loops.
-      const turn = 41 * t + .025 * Math.sin(tau * 3 * t);
-      data[i] = (.39 * Math.sin(tau * turn) + .21 * Math.sin(tau * 2 * turn) +
-        .12 * Math.sin(tau * 4 * turn)) * (.82 + .18 * Math.sin(tau * t * 9));
-      continue;
-    }
-    if (cue === 'command') {
-      data[i] = .21 * envelope * Math.exp(-t * 29) * Math.sin(tau * (760 * t + 1530 * t * t));
-      continue;
-    }
-    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-    const white = seed / 2147483648 - 1;
-    low += (white - low) * Math.min(1, 1500 / rate);
-    middle += (white - middle) * Math.min(1, 9000 / rate);
-    const light = cue === 'light', blast = cue === 'blast';
-    const snap = white * .3 * Math.exp(-t * (light ? 125 : 66));
-    const tail = middle * .72 * Math.exp(-t * (light ? 22 : blast ? 6 : 12));
-    const body = (low * 2.4 + .32 * Math.sin(tau * ((light ? 134 : 51) * t + 2.1 * (1 - Math.exp(-32 * t)))))
-      * Math.exp(-t * (light ? 38 : blast ? 4.2 : 8));
-    data[i] = envelope * Math.tanh(snap + tail + body);
+export function acousticZone(terrain: GameState['terrain'], pos: Position) {
+  const x = Math.floor(pos.x/CELL_SIZE), y = Math.floor(pos.y/CELL_SIZE);
+  let hard = 0, trees = 0;
+  for (let j=y-3;j<=y+3;j++) for (let i=x-3;i<=x+3;i++) {
+    const cell = terrain[j]?.[i]?.type;
+    if (cell === 'urban' || cell === 'wall' || cell === 'rubble') hard++;
+    if (cell === 'forest' || cell === 'hedgerow') trees++;
   }
-  return data;
+  return { urban: hard >= 3, damp: 1/(1+trees*.046), wet: Math.min(.58,.27+hard*.024) };
 }
 
+const orders: Record<CommandMarkerType,Radio> = {
+  move: 'command', capture: 'command', attack_move: 'attack', attack: 'attack', hold: 'hold', board: 'board',
+};
+const weapons = new Set<Cue>(['light','heavy','cannon','blast']);
+const levels: Partial<Record<Cue,number>> = {
+  light: .35, heavy: .68, cannon: .47, blast: .8, impact: .22, dirt: .15,
+  ramp: .32, raise: .33, latch: .39, boot: .23, tread: .25,
+};
+
+/** Radio goes straight to the limiter. Pausing silences the entire world,
+ * including its returns, without muting new orders during deployment. */
 export function createBattleAudio(ctx: AudioContext) {
-  const master = ctx.createGain(), limiter = ctx.createDynamicsCompressor();
-  limiter.threshold.value = -13;
-  limiter.ratio.value = 6;
-  master.connect(limiter).connect(ctx.destination);
+  const master = ctx.createGain(), world = ctx.createGain(), limiter = ctx.createDynamicsCompressor();
+  limiter.threshold.value = -16;
+  limiter.knee.value = 9;
+  limiter.ratio.value = 9;
+  limiter.attack.value = .002;
+  const output = ctx.createGain();
+  output.gain.value = .84;
+  world.connect(master).connect(limiter).connect(output).connect(ctx.destination);
   const buffer = (data: Float32Array) => {
     const b = ctx.createBuffer(1, data.length, ctx.sampleRate);
     b.getChannelData(0).set(data);
     return b;
   };
-  const cues = new Map<Cue, AudioBuffer>();
-  for (const key of Object.keys(lengths) as Cue[]) cues.set(key, buffer(synthCue(key, ctx.sampleRate)));
+  function room(urban: boolean) {
+    const left = reflections(ctx.sampleRate, urban, 0), right = reflections(ctx.sampleRate, urban, 1);
+    const impulse = ctx.createBuffer(2, left.length, ctx.sampleRate);
+    impulse.getChannelData(0).set(left); impulse.getChannelData(1).set(right);
+    const reverb = ctx.createConvolver();
+    reverb.normalize = false;
+    reverb.buffer = impulse;
+    const eq = ctx.createBiquadFilter();
+    eq.type = 'lowpass'; eq.frequency.value = urban ? 4300 : 1850;
+    reverb.connect(eq).connect(world);
+    return reverb;
+  }
+  const town = room(true), field = room(false);
+  const bank = new Map<Cue,AudioBuffer[]>();
+  for (const key of Object.keys(lengths) as Cue[]) {
+    const n = weapons.has(key) ? 3 : 1;
+    bank.set(key, Array.from({length:n}, (_,i) => buffer(synthCue(key, ctx.sampleRate, i))));
+  }
+
   const wind = ctx.createGain(), band = ctx.createBiquadFilter(), air = ctx.createBufferSource();
   const noise = new Float32Array(ctx.sampleRate * 2);
   for (let i = 0; i < noise.length; i++) noise[i] = Math.random() * 2 - 1;
   air.buffer = buffer(noise); air.loop = true;
   band.type = 'bandpass'; band.frequency.value = 390; band.Q.value = .8;
   wind.gain.value = .03;
-  air.connect(band).connect(wind).connect(master);
+  air.connect(band).connect(wind).connect(world);
   air.start();
-
   const motor = ctx.createBufferSource(), engine = ctx.createGain(), stereo = ctx.createStereoPanner();
-  motor.buffer = cues.get('motor')!; motor.loop = true; engine.gain.value = 0;
-  motor.connect(engine).connect(stereo).connect(master);
+  motor.buffer = bank.get('motor')![0]; motor.loop = true; engine.gain.value = 0;
+  motor.connect(engine).connect(stereo).connect(world);
   motor.start();
 
   let paused = false;
-  const setVolume = () => master.gain.setTargetAtTime(isMuted() || document.hidden || paused ? 0 : .72, ctx.currentTime, .02);
+  const setVolume = () => master.gain.setTargetAtTime(isMuted() || document.hidden ? 0 : .76, ctx.currentTime, .012);
   master.gain.value = 0;
   setVolume();
   const unsubscribe = subscribeAudio(setVolume);
   document.addEventListener('visibilitychange', setVolume);
-  const seen = new WeakSet<object>();
-  let allowance = 8, lastTime = 0, lastOrder = -1, nextMotor = 0;
+  const seen = new WeakSet<object>(), raising = new WeakSet<object>(), closed = new WeakSet<object>();
+  const steps = new WeakMap<Unit,{x:number; y:number; remaining:number; metal:boolean}>();
+  let allowance = 10, lastTime = 0, lastOrder = -1, lastSelect = -1, nextMotor = 0;
+  let previousSelection: ReturnType<typeof selectionEvent>;
 
   function update(state: GameState, focus: { x: number; z: number }, rightX: number, rightZ: number, height: number) {
     const now = ctx.currentTime;
     const silent = state.paused || state.gameOver;
-    if (paused !== silent) { paused = silent; setVolume(); }
-    const audible = !isMuted() && !document.hidden && !paused && ctx.state === 'running';
-    allowance = Math.min(8, allowance + (now - lastTime) * 18);
-    lastTime = now;
+    if (paused !== silent) { paused = silent; world.gain.setTargetAtTime(paused ? 0 : 1, now, .02); }
+    // A gesture can arrive during an asynchronous AudioContext.resume().
+    if (ctx.state !== 'running' && !document.hidden) return;
+    const audible = !isMuted() && !document.hidden && !state.gameOver;
     const mix = (pos: Position) => spatialMix(pos.x / CELL_SIZE - focus.x, pos.y / CELL_SIZE - focus.z, rightX, rightZ);
+    const radio = (cue: Radio) => {
+      if (!audible) return;
+      const src = ctx.createBufferSource(), amp = ctx.createGain();
+      src.buffer = bank.get(cue)![0]; amp.gain.value = .48;
+      src.connect(amp).connect(master); src.start(now);
+    };
+    const selection = selectionEvent(state);
+    if (selection !== previousSelection) {
+      previousSelection = selection;
+      if (selection && now - lastSelect > .062) {
+        radio(selection.count > 1 ? 'group' : 'select');
+        lastSelect = now;
+      }
+    }
+    for (const marker of state.commandMarkers) {
+      if (marker.team !== 'player' || seen.has(marker)) continue;
+      seen.add(marker);
+      if (now - lastOrder < .08) continue;
+      radio(orders[marker.type]);
+      lastOrder = now;
+    }
+
+    allowance = Math.min(10, allowance + (now - lastTime)*22);
+    lastTime = now;
+    function play(pos: Position, cue: Cue, offset = 0) {
+      if (!audible || paused) return;
+      const {gain, delay, pan, cutoff} = mix(pos);
+      const firing = weapons.has(cue);
+      const nearby = cue === 'boot' || cue === 'tread' || cue === 'latch' || cue === 'ramp' || cue === 'raise';
+      const level = gain * (nearby ? 1/(1+(height/6)**2) : 1);
+      if (level < .027) return;
+      const src = ctx.createBufferSource(), amp = ctx.createGain(), filter = ctx.createBiquadFilter(), side = ctx.createStereoPanner();
+      const variants = bank.get(cue)!;
+      src.buffer = variants[Math.floor(Math.random()*variants.length)];
+      src.playbackRate.value = .92 + .16*Math.random();
+      filter.type = 'lowpass'; filter.frequency.value = Math.min(ctx.sampleRate*.45,cutoff);
+      side.pan.value = pan;
+      amp.gain.value = level * (levels[cue] ?? .3);
+      src.connect(filter).connect(side).connect(amp).connect(world);
+      if (firing) {
+        const zone = acousticZone(state.terrain, pos);
+        const send = ctx.createGain();
+        send.gain.value = zone.wet * zone.damp * (1.45-.48*gain);
+        amp.connect(send).connect(zone.urban ? town : field);
+        filter.frequency.value *= .6 + .4*zone.damp;
+      }
+      src.start(now + delay + offset);
+    }
     if (now >= nextMotor) {
-      nextMotor = now + .08;
-      let loudest = 0, pan = 0, revs = 0;
+      nextMotor = now + .065;
+      let loudest = 0, pan = 0, revs = 0, footsteps = 0;
       for (const u of state.units) {
-        if (!u.alive || u.insideOf || (u.type !== 'tank' && u.type !== 'apc') ||
-          (u.team === 'enemy' && !u.spottedByEnemy)) continue;
-        const speed = Math.min(1, Math.hypot(u.vel.x, u.vel.y) / Math.max(1, u.speed));
-        if (speed < .025) continue;
+        if (!u.alive || u.insideOf || (u.team === 'enemy' && (!u.spottedByEnemy || u.detectionLevel < .7))) continue;
+        if (u.type === 'infantry') {
+          if (paused || footsteps >= 3 || height > 9 || (!u.transfer && !u.targetPos) || u.prone) continue;
+          if (Math.hypot(u.vel.x,u.vel.y) < 2 || mix(u.pos).gain < .94) continue;
+          // Count distance in game space, so pausing and changing speed
+          // never leave the boots marching in place. Shorter steps on steel.
+          const metal = (u.transfer?.lift ?? 0) > 0;
+          const gait = steps.get(u) ?? { ...u.pos, remaining: 0, metal };
+          gait.remaining -= Math.hypot(u.pos.x - gait.x, u.pos.y - gait.y) / CELL_SIZE;
+          gait.x = u.pos.x; gait.y = u.pos.y;
+          if (gait.remaining > 0 && gait.metal === metal) continue;
+          gait.remaining = metal ? .038 : Math.min(.13, .052 + .003*Math.hypot(u.vel.x,u.vel.y));
+          gait.metal = metal;
+          steps.set(u, gait);
+          play(u.pos, metal ? 'tread' : 'boot'); footsteps++;
+          continue;
+        }
+        if (u.type !== 'tank' && u.type !== 'apc') continue;
+        if (u.ramp && !paused) {
+          if (!seen.has(u.ramp)) { seen.add(u.ramp); play(u.pos,'ramp'); }
+          if (state.time >= u.ramp.close && !raising.has(u.ramp)) { raising.add(u.ramp); play(u.pos,'raise'); }
+          if (state.time >= u.ramp.close + .39 && !closed.has(u.ramp)) { closed.add(u.ramp); play(u.pos,'latch'); }
+        }
+        const speed = Math.min(1, Math.hypot(u.vel.x,u.vel.y) / Math.max(1,u.speed));
         const spatial = mix(u.pos);
-        const level = Math.sqrt(speed) * spatial.gain * spatial.gain / (1 + height / 32);
+        const level = (.19+.81*Math.sqrt(speed)) * spatial.gain**3 / (1+height/18);
         if (level > loudest) { loudest = level; pan = spatial.pan; revs = speed; }
       }
       stereo.pan.setTargetAtTime(pan, now, .11);
-      motor.playbackRate.setTargetAtTime(.87 + .68 * revs, now, .13);
-      engine.gain.setTargetAtTime(.13 * loudest, now, .14);
-      wind.gain.setTargetAtTime(.024 + .023 * Math.min(1, height / 90) + .009 * Math.sin(now * .33), now, .7);
+      motor.playbackRate.setTargetAtTime(.87+.68*revs, now, .13);
+      engine.gain.setTargetAtTime(.17*loudest, now, .14);
+      wind.gain.setTargetAtTime(.023+.016*Math.min(1,height/90)+.009*Math.sin(now*.33),now,.7);
     }
 
-    function play(event: object, pos: Position, cue: Cue) {
-      if (seen.has(event)) return;
-      seen.add(event);
-      if (!audible) return;
-      const order = cue === 'command';
-      if (order ? now - lastOrder < .08 : allowance < 1) return;
-      const {gain, delay, pan, cutoff} = mix(pos);
-      if (!order && gain < .028) return;
-      if (order) lastOrder = now;
-      else allowance--;
-      const src = ctx.createBufferSource(), amp = ctx.createGain(), filter = ctx.createBiquadFilter(), side = ctx.createStereoPanner();
-      src.buffer = cues.get(cue)!;
-      src.playbackRate.value = order ? 1 : .91 + .18 * Math.random();
-      filter.type = 'lowpass'; filter.frequency.value = order ? 4400 : cutoff;
-      side.pan.value = order ? 0 : pan;
-      amp.gain.value = order ? .42 : gain * (cue === 'blast' ? .85 : cue === 'heavy' ? .62 : .34);
-      src.connect(filter).connect(side).connect(amp).connect(master);
-      src.start(now + (order ? 0 : delay));
+    for (const e of state.explosions) {
+      if (e.kind === 'infantry' || seen.has(e)) continue;
+      seen.add(e);
+      if (allowance < 1) continue;
+      allowance--;
+      play(e.pos, 'blast');
     }
-    for (const m of state.commandMarkers) if (m.team === 'player') play(m, m.pos, 'command');
-    for (const e of state.explosions) if (e.kind !== 'infantry') play(e, e.pos, 'blast');
-    for (const p of state.projectiles) play(p, p.from, p.shooter === 'infantry' ? 'light' : 'heavy');
+    for (const p of state.projectiles) {
+      if (seen.has(p)) continue;
+      seen.add(p);
+      if (allowance < 1 || mix(p.from).gain < .028) continue;
+      allowance--;
+      play(p.from, p.shooter === 'infantry' ? 'light' : p.shooter === 'tank' ? 'heavy' : 'cannon');
+      if (allowance > 3 && (p.shooter === 'tank' || p.hit && p.targetType !== 'infantry')) {
+        play(p.to, p.hit && p.targetType !== 'infantry' ? 'impact' : 'dirt', Math.max(0,p.timer) / (state.timeScale || 1));
+      }
+    }
   }
   return { update, dispose() {
     unsubscribe();

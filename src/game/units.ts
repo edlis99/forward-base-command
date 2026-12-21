@@ -1,3 +1,4 @@
+import { screenedByArmour } from './rampGeometry';
 import { availableSpeed, routeRemaining } from './movement';
 import { Unit, UnitType, Team, Position, GameState, Stance } from './types';
 import { random } from './rng';
@@ -109,6 +110,9 @@ export function clearUnitOrders(unit: Unit) {
   unit.finalDest = null;
   unit.attackTarget = null;
   unit.boardTarget = null;
+  if (unit.alive && !unit.insideOf && unit.transfer?.direction === 'out' && unit.transfer.lift > 0) {
+    unit.transfer.finishAtFoot = true;
+  } else unit.transfer = undefined;
   unit.digOnArrive = false;
   unit.holdOnArrive = false;
   unit.coverTarget = undefined; unit.arrivalFacing = undefined; unit.waiting = undefined;
@@ -714,12 +718,17 @@ function pickTarget(unit: Unit, state: GameState, current?: Unit): Unit | undefi
     if (enemy.team === unit.team || !enemy.alive || enemy.insideOf || !isVisibleTo(enemy, unit.team)) continue;
     const dist = distance(unit.pos, enemy.pos);
     if (dist > unit.range || dist > unit.sightRange) continue;
+    if (screenedByArmour(state, unit, enemy)) continue;
     if (!hasLineOfSight(state.terrain, unit.pos.x, unit.pos.y, enemy.pos.x, enemy.pos.y, heli)) continue;
     const score = scoreTarget(unit, enemy, dist, state);
     if (enemy === current) currentScore = score;
     if (score > bestScore) { bestScore = score; best = enemy; }
   }
-  if (current && currentScore > -Infinity && bestScore < currentScore + RETARGET_HYSTERESIS) return current;
+  // Riflemen can switch from the hull to a better target as soon as someone
+  // steps out. Keep the usual hysteresis for other targets and ordered fire.
+  const exposed = unit.damage < HEAVY_WEAPON_DAMAGE && best?.transfer?.carrier === current?.id &&
+    best?.transfer?.direction === 'out';
+  if (!exposed && current && currentScore > -Infinity && bestScore < currentScore + RETARGET_HYSTERESIS) return current;
   return best;
 }
 
@@ -746,7 +755,7 @@ export function updateCombat(unit: Unit, dt: number, state: GameState): { killMs
   const canAcquire =
     unit.stance === 'aggressive' || unit.stance === 'defend' ||
     (unit.stance === 'tight' && state.time - unit.lastDamageTime < 5);
-  if (unit.stance === 'hold_fire') return { killMsg: null, killedTeam: null };
+  if (unit.transfer || unit.stance === 'hold_fire') return { killMsg: null, killedTeam: null };
 
   // A player-ordered target is followed (see updateOrders); anything else is a
   // soft, automatically chosen target that must stay in range and in sight.
@@ -786,7 +795,7 @@ export function updateCombat(unit: Unit, dt: number, state: GameState): { killMs
     const hullDriving = isVehicle(unit) && !unit.engaging && unit.targetPos != null &&
       (unit.order === 'move' || unit.order === 'attack_move' || unit.order === 'retreat');
     const running = unit.order === 'retreat' && unit.targetPos != null;
-    if (!hullDriving && !running) {
+    if (!unit.ramp && !hullDriving && !running) {
       if (Math.abs(delta) > maxTurn) unit.facing += Math.sign(delta) * maxTurn;
       else unit.facing = desired;
     }
@@ -809,7 +818,7 @@ export function updateCombat(unit: Unit, dt: number, state: GameState): { killMs
   if (targDist > unit.range) return { killMsg: null, killedTeam: null };
 
   const losData = losInfo(state.terrain, unit.pos.x, unit.pos.y, target.pos.x, target.pos.y, unit.type === 'helicopter');
-  if (!losData.clear) return { killMsg: null, killedTeam: null };
+  if (!losData.clear || screenedByArmour(state, unit, target)) return { killMsg: null, killedTeam: null };
 
   const aimDiff = Math.abs(normalizeAngle(angleBetween(unit.pos, target.pos) - unit.facing));
   const aimCone = isVehicle(unit) ? 0.45 : 0.8;
@@ -861,7 +870,7 @@ export function updateCombat(unit: Unit, dt: number, state: GameState): { killMs
   state.projectiles.push({
     from: { ...unit.pos }, to: projTarget,
     timer: flight, life: flight,
-    hit: isHit, crit: isCrit, team: unit.team, shooter: unit.type, targetType: target.type,
+    hit: isHit, crit: isCrit, team: unit.team, shooter: unit.type, targetType: target.type, targetLift: target.transfer?.lift,
   });
   unit.attackTimer = unit.attackCooldown;
   unit.lastFireTime = state.time;
@@ -909,12 +918,15 @@ export function updateCombat(unit: Unit, dt: number, state: GameState): { killMs
 
   if (target.health <= 0) {
     target.alive = false;
+    if (target.transfer) clearUnitOrders(target);
+    target.ramp = undefined;
     unit.kills++;
     if (target.passengers.length > 0) {
       for (const pid of target.passengers) {
         const p = state.units.find(u => u.id === pid);
         if (p) {
           p.insideOf = null;
+          p.transfer = undefined;
           p.pos = { x: target.pos.x + (random(state) - 0.5) * 20, y: target.pos.y + (random(state) - 0.5) * 20 };
           p.health *= 0.6;
           // Survivors of a selected APC are selected in its place.
@@ -965,7 +977,7 @@ function pursueOrderedTarget(unit: Unit, dt: number, state: GameState) {
 
   const dist = distance(unit.pos, target.pos);
   const heli = unit.type === 'helicopter';
-  const inPosition = visible && dist <= unit.range * 0.95 &&
+  const inPosition = visible && dist <= unit.range * 0.95 && !screenedByArmour(state, unit, target) &&
     hasLineOfSight(state.terrain, unit.pos.x, unit.pos.y, target.pos.x, target.pos.y, heli);
   if (inPosition) {
     // Stand and fire; combat handles aiming. Do not keep walking into the target.

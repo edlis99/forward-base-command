@@ -59,6 +59,20 @@ describe('battle presentation clock', () => {
     expect(state.time).toBeCloseTo(.35);
   });
 
+  it('starts on the sill and interpolates foot height in step with the ramp', () => {
+    const u = createUnit('infantry', 'player', 90, 100);
+    u.transfer = { direction: 'out', carrier: 'vehicle', steps: [], lift: .06 };
+    const pose = { x: 0, y: 0, facing: 0, lift: 0 };
+    blendPose(pose, {x: 100, y: 100, facing: 0, aboard: true}, u, .1);
+    expect(pose.x).toBe(90);
+    expect(pose.lift).toBeCloseTo(.06);
+    u.pos.x = 88;
+    u.transfer.lift = .03;
+    blendPose(pose, {...pose}, u, .5);
+    expect(pose.x).toBe(89);
+    expect(pose.lift).toBeCloseTo(.045);
+  });
+
   it('turns across the angle seam by the short arc and snaps only on relocations', () => {
     const u = createUnit('tank', 'player', 12, 10);
     u.facing = -Math.PI + .1;

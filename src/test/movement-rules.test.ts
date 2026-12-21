@@ -152,6 +152,7 @@ describe('M9: loading and unloading with U', () => {
     expect(apc.passengers).toHaveLength(2);
     men.forEach(m => { m.selected = false; });
     loadOrUnloadSelected(s);
+    run(s, 4);
     expect(apc.passengers).toHaveLength(0);
     expect(men.every(m => !m.insideOf)).toBe(true);
   });

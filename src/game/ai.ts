@@ -1,3 +1,5 @@
+import { screenedByArmour } from './rampGeometry';
+import { startUnload } from './transport';
 import { random } from './rng';
 import { GameState, Unit, Position } from './types';
 import { distance, setDestination } from './units';
@@ -8,7 +10,7 @@ import { findBestTacticalCell, cellTacticalScore } from './tactical';
 
 function canEngage(unit: Unit, target: Unit, state: GameState): boolean {
   if (distance(unit.pos, target.pos) > unit.range) return false;
-  if (!isVisibleTo(target, unit.team)) return false;
+  if (screenedByArmour(state, unit, target) || !isVisibleTo(target, unit.team)) return false;
   return hasLineOfSight(state.terrain, unit.pos.x, unit.pos.y, target.pos.x, target.pos.y, unit.type === 'helicopter');
 }
 
@@ -66,6 +68,8 @@ export function updateAI(state: GameState, dt: number) {
     if (!u.alive) continue;
     if (u.reactionDelay > 0) u.reactionDelay = Math.max(0, u.reactionDelay - dt);
     if (u.coverSeekCooldown > 0) u.coverSeekCooldown = Math.max(0, u.coverSeekCooldown - dt);
+    // A soldier has to clear the incline before going prone.
+    if (u.transfer) continue;
     // prone if suppressed; recover when calm
     // Only foot soldiers dive for the dirt; armour and aircraft stay mobile under small-arms fire.
     if (u.suppression > 0.55) u.prone = u.type === 'infantry';
@@ -87,11 +91,11 @@ export function updateAI(state: GameState, dt: number) {
     for (const e of enemies) {
       if (!isVisibleTo(e, u.team)) continue;
       const d = distance(u.pos, e.pos);
-      if (d > u.range) continue;
+      if (d > u.range || screenedByArmour(state, u, e)) continue;
       if (!hasLineOfSight(state.terrain, u.pos.x, u.pos.y, e.pos.x, e.pos.y, u.type === 'helicopter')) continue;
       // confirm an ally within 200 also has LOS (coordination)
-      const allyHasLOS = state.units.some(a => a.alive && a.team === u.team && a.id !== u.id &&
-        distance(a.pos, u.pos) < 220 &&
+      const allyHasLOS = state.units.some(a => a.alive && !a.insideOf && a.team === u.team && a.id !== u.id &&
+        distance(a.pos, u.pos) < 220 && !screenedByArmour(state, a, e) &&
         hasLineOfSight(state.terrain, a.pos.x, a.pos.y, e.pos.x, e.pos.y, a.type === 'helicopter'));
       if (allyHasLOS) {
         u.stance = 'aggressive';
@@ -104,7 +108,7 @@ export function updateAI(state: GameState, dt: number) {
   }
 
   for (const u of state.units) {
-    if (!u.alive || u.insideOf) continue;
+    if (!u.alive || u.insideOf || u.transfer || u.ramp) continue;
     if (u.team === 'player') continue;
     runEnemyBehavior(u, state, dt);
   }
@@ -163,14 +167,7 @@ function runEnemyBehavior(unit: Unit, state: GameState, dt: number) {
 
   // APC dismount if engaging close
   if (unit.type === 'apc' && unit.passengers.length > 0 && closest && closestDist < 250) {
-    for (const pid of [...unit.passengers]) {
-      const p = state.units.find(u => u.id === pid);
-      if (p) {
-        p.insideOf = null;
-        p.pos = { x: unit.pos.x + (random(state) - 0.5) * 30, y: unit.pos.y + (random(state) - 0.5) * 30 };
-      }
-    }
-    unit.passengers = [];
+    if (startUnload(state, unit)) return;
   }
 
   if (engageable) {

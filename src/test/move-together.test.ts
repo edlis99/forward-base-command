@@ -109,6 +109,7 @@ describe('boarding with the rest of the force', () => {
     for (const r of riders) { r.insideOf = apc.id; apc.passengers.push(r.id); }
     selectUnits(state, [apc.id]);
     expect(applyCommand(state, 'player', { type: 'disembark', unitIds: [apc.id] }).ok).toBe(true);
+    run(state, 4);
     expect(riders.every(r => !r.insideOf && r.selected && r.order === 'hold_position')).toBe(true);
     expect(selectedUnits(state).map(u => u.id).sort()).toEqual([apc.id, ...riders.map(r => r.id)].sort());
   });
@@ -118,6 +119,7 @@ describe('boarding with the rest of the force', () => {
     const [apc, rider] = state.units;
     rider.insideOf = apc.id; apc.passengers.push(rider.id);
     applyCommand(state, 'player', { type: 'disembark', unitIds: [apc.id] });
+    run(state, 4);
     expect(rider.insideOf).toBeNull(); expect(rider.selected).toBe(false);
   });
 });

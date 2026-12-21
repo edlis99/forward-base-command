@@ -163,7 +163,9 @@ describe('Defence of Leipalingis on the actual map', () => {
     expect(s.units.some(u => u.lastFireTime > 0)).toBe(true);
     stepTo(110);
     expect(s.defence!.wave).toBe(2);
-    stepTo(165);
+    // Hulls now intercept sight lines. Reinforce the school shortly after
+    // the third wave starts, while the western platoon can still reach it.
+    stepTo(WAVES[2].at + 10);
     expect(s.defence!.wave).toBe(3);
     selectUnits(s, s.defence!.groups[0]);
     const school = sectorBuilding(1);

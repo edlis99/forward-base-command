@@ -150,7 +150,7 @@ export class FxDirector {
     const heavy = isHeavy(p, len), light = p.shooter === 'infantry';
     const x = p.to.x / S, z = p.to.y / S, g = this.pool.ground(x, z);
     const armour = p.targetType === 'tank' || p.targetType === 'apc' || p.targetType === 'helicopter';
-    impact(this.pool, this.rnd, { x, y: p.hit ? g + aimHeight(p.targetType) : g + .03, z, hit: p.hit, crit: p.crit, heavy, light, armour });
+    impact(this.pool, this.rnd, { x, y: p.hit ? g + aimHeight(p.targetType) + (p.targetLift ?? 0) : g + .03, z, hit: p.hit, crit: p.crit, heavy, light, armour });
   }
 
   /** Writes one batch of particles into the buffers (see ParticlePool.fill). */
@@ -168,13 +168,13 @@ export class FxDirector {
       const dx = p.to.x - p.from.x, dy = p.to.y - p.from.y, len = Math.hypot(dx, dy) || 1, heavy = isHeavy(p, len), light = p.shooter === 'infantry';
       const reach = reachOf(heavy, light);
       const fx = (p.from.x + dx / len * reach) / S, fz = (p.from.y + dy / len * reach) / S, tx = p.to.x / S, tz = p.to.y / S;
-      const fy = this.pool.ground(fx, fz) + muzzleHeight(p.shooter), ty = this.pool.ground(tx, tz) + aimHeight(p.targetType);
+      const fy = this.pool.ground(fx, fz) + muzzleHeight(p.shooter), ty = this.pool.ground(tx, tz) + aimHeight(p.targetType) + (p.targetLift ?? 0);
       const j = count * 3, c = count * 4;
       out.tail[j] = fx + (tx - fx) * tail; out.tail[j + 1] = fy + (ty - fy) * tail; out.tail[j + 2] = fz + (tz - fz) * tail;
       out.head[j] = fx + (tx - fx) * head; out.head[j + 1] = fy + (ty - fy) * head; out.head[j + 2] = fz + (tz - fz) * head;
       // Wider with the camera's distance, so a bolt stays visible zoomed out; a shell is heavier than a bullet.
       const mid = Math.hypot((fx + tx) / 2 - cam.x, (fy + ty) / 2 - cam.y, (fz + tz) / 2 - cam.z);
-      out.width[count] = (heavy ? .14 : light ? .07 : .1) * Math.max(1, Math.min(3.5, mid / 36));
+      out.width[count] = (heavy ? .14 : light ? .07 : .1) * Math.min(1, .09 + mid / 10) * Math.max(1, Math.min(3.5, mid / 36));
       // Friendly rounds are cool white-blue, enemy rounds hot orange.
       const col = p.team === 'player' ? [.6, .9, 1.3] : [1.4, .6, .28];
       out.color[c] = col[0]; out.color[c + 1] = col[1]; out.color[c + 2] = col[2];
