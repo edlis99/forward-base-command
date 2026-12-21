@@ -48,6 +48,7 @@ import StartupGate, { PendingScenery } from './StartupGate';
 import { QUALITY_LEVELS } from './qualityGovernor';
 import { hedgerowBushes } from './hedgerowBushes';
 import { getTerrainAt } from '../game/terrain';
+import { unitBadgesFor } from './unitBadges';
 import { CommandMarkersLayer } from './CommandMarkers';
 import { EffectsLayer } from './CombatFx';
 import { factionFor } from '../game/factions';
@@ -1103,7 +1104,7 @@ function UnitBadgePositions({ gameStateRef, elements, inset }: { inset: number; 
       el.style.color = unit.selected ? '#10272a' : covered === 'covered' ? '#b7e8a2' : '#cee1ce';
       el.style.borderColor = unit.selected || preview ? '#bbecff' : covered === 'moving' ? '#edce8c' : covered === 'covered' ? '#8acb78' : '#71887a';
       el.setAttribute('aria-pressed', String(unit.selected));
-      el.title = `${unit.type} · ${unitStatus(unit, state)} · Click: select · Shift: toggle`;
+      el.title = `${el.dataset.count ? el.dataset.count + ' ' : ''}${unit.type} · ${unitStatus(unit, state)} · Click: select · Shift: toggle`;
     }
   });
   return null;
@@ -1599,6 +1600,7 @@ function TerrainReadout({ gameStateRef, inputRef }: Pick<SceneProps, 'gameStateR
       const c = getTerrainAt(gameStateRef.current.terrain, p.x, p.y);
       if (!c) { setInfo(''); return; }
       if (c.type === 'road') setInfo(`${c.roadName || 'Asphalt'} · move ×1.46 · detection ×1.50 · exposed`);
+      else if (gameStateRef.current.defence && c.type === 'urban') setInfo('Garrison · infantry take less damage and suppression');
       else if (isOccupyableCover(c)) setInfo(`${coverLabel(c)} · cover ${Math.round(c.coverBonus * 100)}% · right-click: occupy & hold`);
       else if (c.type === 'forest') setInfo('Mixed woodland · slower movement · concealment · infantry only');
       else if (c.roadName) setInfo(`${c.roadName} · gravel / shoulder · slower than asphalt`);
@@ -1606,7 +1608,7 @@ function TerrainReadout({ gameStateRef, inputRef }: Pick<SceneProps, 'gameStateR
     }, 150);
     return () => window.clearInterval(timer);
   }, [gameStateRef, inputRef]);
-  return info ? <div style={{bottom: 'calc(var(--hud-bottom) + 10px)'}} className="absolute left-1/2 -translate-x-1/2 pointer-events-none font-mono text-[11px] px-3 py-2 rounded border border-[#82936b] bg-[#132019ed] text-[#deebc8]">{info}</div> : null;
+  return info ? <div style={{bottom: 'calc(var(--hud-bottom) + 10px)'}} className="hidden md:block absolute left-1/2 -translate-x-1/2 pointer-events-none font-mono text-[11px] px-3 py-2 rounded border border-[#82936b] bg-[#132019ed] text-[#deebc8]">{info}</div> : null;
 }
 
 // ---------- Scene root ----------
@@ -1632,6 +1634,7 @@ const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, input
   const inset = forcePanelHeight(gameStateRef.current) + 8;
   const mapSize = highQuality ? level.shadowMap : 2048;
   const unitBadges = useRef(new Map<string, HTMLButtonElement>());
+  const badges = unitBadgesFor(gameStateRef.current);
   const settlementLabels = useRef(new Map<string, HTMLDivElement>());
 
   return (
@@ -1702,20 +1705,23 @@ const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, input
       {SETTLEMENTS.map(town => <div key={town.id} ref={el => { if (el) settlementLabels.current.set(town.id, el); else settlementLabels.current.delete(town.id); }}
         className="absolute top-0 left-0 pointer-events-none text-center font-mono text-[11px] text-[#f1e6bf] px-2 py-1 border-b border-[#c8ba87] bg-[#1b2c25c9]"
         style={{ display: 'none' }}>{town.name.toUpperCase()}</div>)}
-      {gameStateRef.current.units.filter(controllable).map(unit => {
+      {badges.map(({ unit, ids }) => {
         const Icon = unit.type === 'infantry' ? Footprints : unit.type === 'tank' ? Shield : unit.type === 'apc' ? Truck : Crosshair;
         const covered = coverState(unit);
         return <button key={unit.id} ref={el => { if (el) unitBadges.current.set(unit.id, el); else unitBadges.current.delete(unit.id); }}
-          data-unit-badge={unit.id} aria-label={`Map ${unit.type} ${unit.id}`} aria-pressed={unit.selected}
+          data-unit-badge={unit.id} data-count={ids.length > 1 ? ids.length : undefined}
+          aria-label={ids.length > 1 ? `Garrison of ${ids.length} infantry · ${unit.id}` : `Map ${unit.type} ${unit.id}`} aria-pressed={unit.selected}
           className="absolute top-0 left-0 w-6 h-4 items-center justify-center rounded-sm border shadow-sm"
           style={{ display: 'none' }}
           onPointerDown={e => e.stopPropagation()}
           onContextMenu={e => { e.preventDefault(); handleRightClickWorld(unit.pos.x, unit.pos.y, gameStateRef.current, e.shiftKey, e.ctrlKey || e.metaKey); onChange(); }}
-          onClick={e => { selectUnits(gameStateRef.current, [unit.id], e.shiftKey ? 'toggle' : 'replace'); onChange(); }}
+          onClick={e => { selectUnits(gameStateRef.current, ids, e.shiftKey ? 'toggle' : 'replace'); onChange(); }}
           onDoubleClick={e => {
-            selectUnits(gameStateRef.current, gameStateRef.current.units.filter(u => controllable(u) && u.type === unit.type && unitBadges.current.get(u.id)?.style.display === 'flex').map(u => u.id), e.shiftKey ? 'add' : 'replace'); onChange();
+            const visible = badges.filter(b => b.unit.type === unit.type && unitBadges.current.get(b.unit.id)?.style.display === 'flex');
+            selectUnits(gameStateRef.current, visible.flatMap(b => b.ids), e.shiftKey ? 'add' : 'replace'); onChange();
           }}>
           <Icon size={12} />
+          {ids.length > 1 && <span className="text-[10px] font-bold leading-none">{ids.length}</span>}
           {covered !== 'none' && <Shield size={10} fill={covered === 'covered' ? '#9ecb85' : '#293526'} className={`absolute -right-2 -top-2 ${covered === 'covered' ? 'text-[#d7ffbd]' : 'text-[#edce8c]'}`} />}
         </button>;
       })}

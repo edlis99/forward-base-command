@@ -69,8 +69,9 @@ const GameUI: React.FC = () => {
     setLoadStage('build');
     await nextPaint();
     try {
-      // Single-player: a fresh seed per game so battles differ; matches on a server pass an agreed seed instead.
-      const state = createInitialState(m, ctx, { seed: Math.floor(Math.random() * 0x7fffffff), playerFaction: faction });
+      // The defence exercise has a repeatable opening for comparing tactics and frame times.
+      const state = createInitialState(m, ctx, { seed: m.id === 'defence' ? m.mapSeed : Math.floor(Math.random() * 0x7fffffff), playerFaction: faction });
+      if (state.defence) state.paused = true;
       setBattle({
         id: ++nextBattleId.current,
         gameStateRef: { current: state },
@@ -90,8 +91,7 @@ const GameUI: React.FC = () => {
     await preloadFirstBattleVisuals();
     setPlayerFaction(faction);
     setMission(m);
-    if (m.id === 'raas') {
-      // RAAS has fixed mains on both sides: no campaign deployment screen.
+    if (m.id === 'raas' || m.id === 'defence') {
       await startBattle(m, undefined, faction);
       return;
     }
@@ -250,7 +250,7 @@ const GameUI: React.FC = () => {
           gameState={state}
           onReturn={exitMission}
           onRetry={() => {
-            if (mission.id === 'raas') {
+            if (mission.id === 'raas' || mission.id === 'defence') {
               void startBattle(mission, undefined, playerFaction);
               return;
             }

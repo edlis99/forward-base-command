@@ -1,7 +1,7 @@
 import { GameState, Position, TerrainCell, Unit } from './types';
 import { CELL_SIZE } from './constants';
 import { getTerrainAt } from './terrain';
-import { clearUnitOrders, setDestination } from './units';
+import { clearUnitOrders, isGarrisoned, setDestination } from './units';
 
 export const COVER_NAMES: Record<NonNullable<TerrainCell['prop']>, string> = {
   logs: 'Timber stack', hay: 'Hay bales', stone_wall: 'Stone wall',
@@ -30,7 +30,8 @@ export function coverPositions(cell: TerrainCell, x: number, y: number): Positio
 /** Claim reachable, separate positions; leave old orders intact when no slot is available. */
 export function occupyCover(state: GameState, selected: Unit[], at: Position): Set<string> {
   const assigned = new Set<string>();
-  if (!isOccupyableCover(getTerrainAt(state.terrain, at.x, at.y))) return assigned;
+  const clicked = getTerrainAt(state.terrain, at.x, at.y);
+  if (!isOccupyableCover(clicked)) return assigned;
   const x = Math.floor(at.x / CELL_SIZE), y = Math.floor(at.y / CELL_SIZE);
   const candidates: { cell: TerrainCell; pos: Position; distance: number }[] = [];
   for (let dy = -5; dy <= 5; dy++) for (let dx = -5; dx <= 5; dx++) {
@@ -42,7 +43,11 @@ export function occupyCover(state: GameState, selected: Unit[], at: Position): S
       if (!occupied) candidates.push({ cell, pos, distance: Math.hypot(pos.x - at.x, pos.y - at.y) });
     }
   }
-  candidates.sort((a, b) => a.distance - b.distance);
+  // A click on a long school or apartment frontage fills its available
+  // positions before sending the rest of the platoon to nearby cover.
+  const site = state.defence && clicked?.estate;
+  const priority = (cell: TerrainCell) => site && cell.estate?.x === site.x && cell.estate.z === site.z ? 1 : 0;
+  candidates.sort((a, b) => priority(b.cell) - priority(a.cell) || a.distance - b.distance);
   const remaining = selected.filter(u => u.alive && !u.insideOf && u.type === 'infantry');
   // Nearest soldier claims each slot: fewer crossing paths on the approach.
   for (const candidate of candidates) {
@@ -91,7 +96,7 @@ export function unitStatus(unit: Unit, state: GameState): string {
   if (unit.waiting === 'formation') return 'Regrouping';
   if (unit.waiting === 'traffic') return 'Yielding';
   if (coverState(unit) === 'moving') return 'Taking cover';
-  if (coverState(unit) === 'covered') return 'In cover';
+  if (coverState(unit) === 'covered') return isGarrisoned(state, unit) ? 'Garrisoned' : 'In cover';
   if (unit.order === 'entrench') return 'Digging';
   if (unit.boardTarget) return 'Boarding';
   const cell = getTerrainAt(state.terrain, unit.pos.x, unit.pos.y);

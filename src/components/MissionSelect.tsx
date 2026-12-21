@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, ChevronRight, Flag, MapPin, Monitor, Users, Volume2, VolumeX } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, ChevronRight, Flag, MapPin, Monitor, Shield, Users, Volume2, VolumeX } from 'lucide-react';
 import type { MissionDef } from '../game/types';
-import { leipalingisMission } from '../game/missions';
+import { defenceMission, leipalingisMission } from '../game/missions';
 import { makeLeipalingisRaas } from '../game/maps/raasLeipalingis';
 import { FACTIONS, FACTION_IDS, opposingFaction, type FactionId } from '../game/factions';
 import { FactionPreview } from '../scene3d/FactionModels';
@@ -15,13 +15,14 @@ interface Props {
   onFactionChange: (f: FactionId) => void;
 }
 
-type Mode = 'raas' | 'campaign';
+type Mode = 'raas' | 'campaign' | 'defence';
 const eyebrow = 'uppercase tracking-[.2em] font-mono text-[11px] font-medium';
 const primary = 'bg-[#f1c47b] hover:bg-[#ffda98] text-[#122027] font-bold tracking-[.17em] flex items-center justify-between gap-6 py-3.5 px-5 rounded-sm transition-colors';
 const option = 'flex items-center gap-2 hover:text-[#ffdb97] px-2 py-2 text-[12px] transition-colors';
 const choices: {id: Mode; name: string; caption: string; icon: typeof Flag}[] = [
   {id: 'raas', name: 'Advance & Secure', caption: 'RAAS', icon: Flag},
   {id: 'campaign', name: 'Operation Silver Birch', caption: 'Campaign', icon: MapPin},
+  {id: 'defence', name: defenceMission.name, caption: 'Defence', icon: Shield},
 ];
 
 export default function MissionSelect({ onStart, faction, onFactionChange }: Props) {
@@ -31,7 +32,8 @@ export default function MissionSelect({ onStart, faction, onFactionChange }: Pro
   const muted = useMuted();
   const start = () => {
     if (!choosing) { setChoosing(true); return; }
-    onStart(mode === 'campaign' ? leipalingisMission : makeLeipalingisRaas(Math.floor(Math.random() * 0x7fffffff)), faction);
+    onStart(mode === 'defence' ? defenceMission : mode === 'campaign' ? leipalingisMission
+      : makeLeipalingisRaas(Math.floor(Math.random() * 0x7fffffff)), faction);
   };
   return <main className="absolute inset-0 bg-[#07141d] font-sans text-[#e2ecec] overflow-hidden">
     <BriefingMap />
@@ -56,7 +58,7 @@ export default function MissionSelect({ onStart, faction, onFactionChange }: Pro
           </div>
         </header>
         {choosing ? <section className="my-auto py-6 w-full max-w-[1030px] mx-auto">
-          <div className={`${eyebrow} text-[#eac88b]`}>Leipalingis · {mode === 'raas' ? 'RAAS' : 'Campaign'}</div>
+          <div className={`${eyebrow} text-[#eac88b]`}>Leipalingis · {choices.find(choice => choice.id === mode)?.caption}</div>
           <div className="flex items-center gap-3 mt-2 mb-5">
             <h1 className="font-bold text-[clamp(28px,4vw,48px)] tracking-tight leading-none">Select your faction</h1>
           </div>
@@ -103,7 +105,8 @@ export default function MissionSelect({ onStart, faction, onFactionChange }: Pro
             </button>)}
           </div>
           <p className="text-sm text-[#c1d0d5] leading-[1.6] my-5 min-h-[4.8em]">
-            {mode === 'raas' ? 'Capture five objectives as they appear across the region. Hold ground and keep your units in the fight to drain the opposing team’s tickets.' : 'Choose a staging village and your starting force. Advance into Leipalingis and retake the town centre.'}
+            {mode === 'defence' ? defenceMission.summary : mode === 'raas' ? 'Capture five objectives as they appear across the region. Hold ground and keep your units in the fight to drain the opposing team’s tickets.' : 'Choose a staging village and your starting force. Advance into Leipalingis and retake the town centre.'}
+            {mode === 'defence' && <span className="block text-[#f1c47b] font-mono text-xs mt-2">120 infantry · 18 vehicles · Live FPS</span>}
           </p>
           <button className={`${primary} w-full sm:w-[260px]`} onClick={start}>DEPLOY <ArrowRight size={19} /></button>
         </section>}

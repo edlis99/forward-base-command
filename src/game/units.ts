@@ -707,11 +707,11 @@ export function scoreTarget(unit: Unit, enemy: Unit, dist: number, state: GameSt
 }
 
 /** Best visible, in-range enemy with a clear line of fire; the current target keeps its place unless clearly outscored. */
-function pickTarget(unit: Unit, enemies: Unit[], state: GameState, current?: Unit): Unit | undefined {
+function pickTarget(unit: Unit, state: GameState, current?: Unit): Unit | undefined {
   const heli = unit.type === 'helicopter';
   let best: Unit | undefined, bestScore = -Infinity, currentScore = -Infinity;
-  for (const enemy of enemies) {
-    if (!isVisibleTo(enemy, unit.team)) continue;
+  for (const enemy of state.units) {
+    if (enemy.team === unit.team || !enemy.alive || enemy.insideOf || !isVisibleTo(enemy, unit.team)) continue;
     const dist = distance(unit.pos, enemy.pos);
     if (dist > unit.range || dist > unit.sightRange) continue;
     if (!hasLineOfSight(state.terrain, unit.pos.x, unit.pos.y, enemy.pos.x, enemy.pos.y, heli)) continue;
@@ -721,6 +721,12 @@ function pickTarget(unit: Unit, enemies: Unit[], state: GameState, current?: Uni
   }
   if (current && currentScore > -Infinity && bestScore < currentScore + RETARGET_HYSTERESIS) return current;
   return best;
+}
+
+/** Prepared buildings shelter stationary infantry on either side of the exercise. */
+export function isGarrisoned(state: GameState, unit: Unit, terrain = getTerrainAt(state.terrain, unit.pos.x, unit.pos.y)): boolean {
+  return !!state.defence && unit.type === 'infantry' && unit.alive && !unit.insideOf &&
+    unit.inCover && !unit.targetPos && terrain?.type === 'urban';
 }
 
 export function updateCombat(unit: Unit, dt: number, state: GameState): { killMsg: string | null; killedTeam: Team | null } {
@@ -742,14 +748,13 @@ export function updateCombat(unit: Unit, dt: number, state: GameState): { killMs
     (unit.stance === 'tight' && state.time - unit.lastDamageTime < 5);
   if (unit.stance === 'hold_fire') return { killMsg: null, killedTeam: null };
 
-  const enemies = state.units.filter(u => u.alive && u.team !== unit.team && !u.insideOf);
-
   // A player-ordered target is followed (see updateOrders); anything else is a
   // soft, automatically chosen target that must stay in range and in sight.
   const ordered = unit.order === 'attack' && !!unit.attackTarget;
   let target: Unit | undefined;
   if (unit.attackTarget) {
-    const current = enemies.find(e => e.id === unit.attackTarget && isVisibleTo(e, unit.team));
+    const current = state.units.find(e => e.id === unit.attackTarget && e.alive && e.team !== unit.team &&
+      !e.insideOf && isVisibleTo(e, unit.team));
     if (current && (ordered || distance(unit.pos, current.pos) <= unit.range * 1.05)) target = current;
     else if (!ordered) unit.attackTarget = null;
   }
@@ -757,13 +762,13 @@ export function updateCombat(unit: Unit, dt: number, state: GameState): { killMs
   unit.retargetTimer = Math.max(0, unit.retargetTimer - dt);
   if (canAcquire && !ordered && (!target || unit.retargetTimer <= 0)) {
     unit.retargetTimer = RETARGET_INTERVAL;
-    const best = pickTarget(unit, enemies, state, target);
+    const best = pickTarget(unit, state, target);
     if (best !== target) { target = best; unit.attackTarget = best?.id ?? null; }
   }
 
   // Attack-move fights where it stands. After MAX_ENGAGE_TIME of stalemate the
   // unit pushes on for a short grace period so a stand-off cannot freeze an advance.
-  if (target && isHumanTeam(state, unit.team) && unit.order === 'attack_move' && state.time >= unit.disengageUntil) {
+  if (target && (state.defence || isHumanTeam(state, unit.team)) && unit.order === 'attack_move' && state.time >= unit.disengageUntil) {
     unit.engageTime += dt;
     if (unit.engageTime > MAX_ENGAGE_TIME) {
       unit.engageTime = 0; unit.disengageUntil = state.time + DISENGAGE_GRACE;
@@ -823,6 +828,7 @@ export function updateCombat(unit: Unit, dt: number, state: GameState): { killMs
   const attackerTerrain = getTerrainAt(state.terrain, unit.pos.x, unit.pos.y);
   const targetTerrain = getTerrainAt(state.terrain, target.pos.x, target.pos.y);
   const targetEntrenched = target.type === 'infantry' && targetTerrain?.type === 'trench';
+  const garrisoned = isGarrisoned(state, target, targetTerrain);
   let positionBonus = 1.0;
   if (attackerTerrain) {
     if (attackerTerrain.type === 'trench' && unit.type === 'infantry') positionBonus = 1.18;
@@ -860,7 +866,7 @@ export function updateCombat(unit: Unit, dt: number, state: GameState): { killMs
   unit.attackTimer = unit.attackCooldown;
   unit.lastFireTime = state.time;
   if (unit.ammo <= 0) unit.reloadTimer = UNIT_STATS[unit.type].reloadTime;
-  const suppressScale = suppressionScale(unit, target);
+  const suppressScale = suppressionScale(unit, target) * (garrisoned ? .55 : 1);
 
   if (!isHit) {
     const suppressionGain = (targetEntrenched ? 0.025 : 0.08) * suppressScale;
@@ -883,6 +889,7 @@ export function updateCombat(unit: Unit, dt: number, state: GameState): { killMs
   if (unit.type === 'helicopter') dmg *= 1.1;
   if (target.type === 'helicopter' && unit.type === 'infantry') dmg *= 0.5;
   if (targetEntrenched) dmg *= 0.42;
+  if (garrisoned) dmg *= .5;
   if (targetTerrain?.type === 'sandbag' && !targetTerrain.prop) dmg *= 0.75;
   if (targetTerrain?.prop && target.inCover) dmg *= 1 - targetTerrain.coverBonus * .5;
   if (targetTerrain?.type === 'crater') dmg *= 0.7;

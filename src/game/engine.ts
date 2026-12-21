@@ -74,6 +74,7 @@ export function createInitialState(mission: MissionDef, deployment?: import('./t
     nextUnitId,
     duel: initial.duel,
     raas: initial.raas,
+    defence: initial.defence,
   };
   state.units = initial.units ?? [];
   // Snap any unit that spawned on impassable terrain to the nearest passable cell.
@@ -83,6 +84,9 @@ export function createInitialState(mission: MissionDef, deployment?: import('./t
     const snapped = findNearestPassableWorld(terrain, u.pos.x, u.pos.y, veh, heli, 10);
     u.pos.x = snapped.x; u.pos.y = snapped.y;
     u.homePos = { x: snapped.x, y: snapped.y };
+    if (state.defence && u.type === 'infantry') {
+      u.inCover = (getTerrainAt(terrain, snapped.x, snapped.y)?.coverBonus ?? 0) > 0;
+    }
   }
   state.eventLog.unshift({ message: `Mission: ${mission.name}`, time: 0, type: 'objective' });
   return state;
@@ -216,7 +220,8 @@ export function update(state: GameState, input: InputState, dt: number) {
 
   // The built-in AI only plays a side nobody is commanding.
   if (!isHumanTeam(state, 'enemy')) {
-    if (!state.raas) updateSquads(state, dt); // in RAAS the objective commander owns movement
+    // The RAAS and defence commanders already give movement orders.
+    if (!state.raas && !state.defence) updateSquads(state, dt);
     updateAI(state, dt);
   }
 

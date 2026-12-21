@@ -8,6 +8,44 @@ interface Sample { x: number; y: number; facing: number }
 interface Motion { previous: Sample; draw: Sample }
 const motions = new WeakMap<Unit, Motion>();
 
+// Real frame intervals belong to this canvas session, never to the saved
+// simulation. Retain running totals rather than a list of every frame.
+class BattleStats {
+  private seconds = 0;
+  private frames = 0;
+  private windowTime = 0;
+  private windowFrames = 0;
+  private tickTime = 0;
+  private ticks = 0;
+  fps = 0;
+  slowFrames = 0;
+  worstMs = 0;
+  get averageFps() { return this.seconds ? this.frames / this.seconds : 0; }
+  get msPerTick() { return this.ticks ? this.tickTime / this.ticks : 0; }
+
+  record(seconds: number, ticks: number, elapsedMs: number) {
+    if (!(seconds > 0) || !Number.isFinite(seconds)) return;
+    this.seconds += seconds;
+    this.frames++;
+    this.windowTime += seconds;
+    this.windowFrames++;
+    this.tickTime += elapsedMs;
+    this.ticks += ticks;
+    if (seconds > .05) this.slowFrames++;
+    this.worstMs = Math.max(this.worstMs, seconds * 1000);
+    if (this.windowTime >= 1) {
+      this.fps = this.windowFrames / this.windowTime;
+      this.windowTime = this.windowFrames = 0;
+    }
+  }
+}
+const readings = new WeakMap<GameState, BattleStats>();
+export function battleStats(state: GameState) {
+  let reading = readings.get(state);
+  if (!reading) { reading = new BattleStats(); readings.set(state, reading); }
+  return reading;
+}
+
 export function drawPose(unit: Unit): Sample {
   return motions.get(unit)?.draw ?? { x: unit.pos.x, y: unit.pos.y, facing: unit.facing };
 }
@@ -43,6 +81,8 @@ export class BattleFrame {
     if (!this.active) { this.active = true; return 0; }
     const elapsed = Math.min(Math.max(0, wallSeconds) * scale, TICK_DT * 3);
     this.remainder += elapsed;
+    let ticks = 0;
+    const start = state.defence ? performance.now() : 0;
     while (this.remainder + 1e-9 >= TICK_DT && !state.gameOver) {
       for (const u of state.units) {
         if (!u.alive) continue;
@@ -57,8 +97,10 @@ export class BattleFrame {
       }
       // update applies timeScale itself. The tick remains 50 ms in game time at every speed.
       update(state, input, TICK_DT / scale);
+      ticks++;
       this.remainder = Math.max(0, this.remainder - TICK_DT);
     }
+    if (state.defence) battleStats(state).record(wallSeconds, ticks, ticks ? performance.now() - start : 0);
     const alpha = state.gameOver ? 1 : this.remainder / TICK_DT;
     for (const u of state.units) {
       const motion = motions.get(u);

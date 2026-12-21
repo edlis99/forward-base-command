@@ -34,3 +34,13 @@ it('keeps the existing campaign reachable with the chosen faction', () => {
   fireEvent.click(screen.getByRole('button', {name: /DEPLOY/}));
   expect(onStart).toHaveBeenCalledWith(expect.objectContaining({id: 'leipalingis'}), 'vostran');
 });
+
+it('starts the repeatable defence scenario for either faction', () => {
+  const onStart = vi.fn();
+  render(<MissionSelect onStart={onStart} faction="vostran" onFactionChange={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', { name: /Defence of Leipalingis/ }));
+  expect(screen.getByText(/120 infantry · 18 vehicles/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: /DEPLOY/ }));
+  fireEvent.click(screen.getByRole('button', { name: /DEPLOY/ }));
+  expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ id: 'defence' }), 'vostran');
+});

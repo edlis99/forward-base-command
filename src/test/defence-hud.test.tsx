@@ -1,0 +1,51 @@
+import { fireEvent, render, screen } from '@testing-library/react';
+import { expect, it, vi } from 'vitest';
+import { DefencePanel } from '../components/DefencePanel';
+import MissionSummary from '../components/MissionSummary';
+import { defenceMission } from '../game/missions';
+import { createInitialState } from '../game/engine';
+import { selectedUnits } from '../game/selection';
+import { battleStats } from '../scene3d/battleFrame';
+
+it('lets the player focus a sector and send a platoon to a building while paused', () => {
+  const state = createInitialState(defenceMission);
+  state.paused = true;
+  const props = { state, onFocus: vi.fn(), onStart: vi.fn(), onChange: vi.fn() };
+  const { rerender } = render(<DefencePanel {...props} />);
+  const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+  click('School');
+  expect(props.onFocus).toHaveBeenCalledWith(state.capturePoints[1].pos);
+  click('Select West court platoon');
+  expect(selectedUnits(state)).toHaveLength(22);
+  rerender(<DefencePanel {...props} />);
+  click('Send to School');
+  expect(selectedUnits(state).some(u => u.coverTarget)).toBe(true);
+  expect(state.time).toBe(0);
+  click('START DEFENCE');
+  expect(props.onStart).toHaveBeenCalledOnce();
+  state.paused = false;
+  state.defence!.breach = 7;
+  for (const cp of state.capturePoints.slice(0, 2)) cp.owner = 'enemy';
+  rerender(<DefencePanel {...props} />);
+  click('Defence objectives');
+  expect(screen.getByRole('alert')).toHaveTextContent('Retake a sector in 13s');
+  state.time = 235;
+  rerender(<DefencePanel {...props} />);
+  expect(screen.getByRole('alert')).toHaveTextContent('Retake a sector in 5s');
+}, 30000);
+
+it('shows battle performance and the decisive condition with a retry option', () => {
+  const state = createInitialState(defenceMission);
+  state.time = 240;
+  state.mission.update(state, .05);
+  battleStats(state).record(.08, 2, 3);
+  const retry = vi.fn();
+  render(<MissionSummary gameState={state} onRetry={retry} onReturn={vi.fn()} />);
+  expect(screen.getByRole('dialog', { name: 'Victory' })).toHaveTextContent('The town held · 3/3 sectors');
+  const metrics = screen.getByRole('region', { name: 'Battle performance' });
+  expect(metrics).toHaveTextContent('Average FPS12.5');
+  expect(metrics).toHaveTextContent('Frames over 50 ms1');
+  expect(metrics).toHaveTextContent('Simulation per tick1.50 ms');
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  expect(retry).toHaveBeenCalledOnce();
+}, 30000);

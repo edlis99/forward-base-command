@@ -7,6 +7,9 @@ import { GameState, UnitType, Stance, FormationType, DebugFlags } from '../game/
 import { SelectedForcePanel } from './SelectedForcePanel';
 import { Position } from '../game/types';
 import { factionFor } from '../game/factions';
+import { DEFENCE_DURATION } from '../game/missions/defence';
+import { battleStats } from '../scene3d/battleFrame';
+import { DefencePanel } from './DefencePanel';
 
 interface Props {
   gameState: GameState;
@@ -93,6 +96,8 @@ const GameHUD: React.FC<Props> = ({ gameState: state, onChange, onFocus, followi
   const [abort, setAbort] = useState(false);
   const muted = useMuted();
   const match = state.raas;
+  const stats = state.defence && battleStats(state);
+  const limit = state.defence ? DEFENCE_DURATION : match?.rules.timeLimit;
   const events = state.eventLog.filter(e => state.time - e.time < 8 && !e.message.startsWith('Mission:') &&
     !(match && e.type === 'objective' && match.objectives.some(o => e.message.includes(o.name) && !state.capturePoints.some(cp => cp.id === o.id)))).slice(0, 3);
 
@@ -107,8 +112,12 @@ const GameHUD: React.FC<Props> = ({ gameState: state, onChange, onFocus, followi
           </span>)}
       </div>
       <span className="flex-1" />
-      <span className="font-mono tabular-nums text-sm mr-1" title={match ? 'Time remaining' : 'Elapsed time'}>
-        {clock(match ? Math.ceil(match.rules.timeLimit - state.time) : state.time)}
+      {stats && <span className="font-mono text-[11px] text-[#c5d5d9] whitespace-nowrap" title="Frame rate and average simulation time per tick">
+        {stats.fps ? stats.fps.toFixed(stats.fps < 10 ? 1 : 0) : '–'} FPS
+        <span className="hidden xl:inline"> · {stats.msPerTick.toFixed(1)} ms/tick</span>
+      </span>}
+      <span className="font-mono tabular-nums text-sm mr-1" title={limit ? 'Time remaining' : 'Elapsed time'}>
+        {clock(limit ? Math.ceil(limit - state.time) : state.time)}
       </span>
       <div className="hidden sm:flex items-center gap-1">
         {[.25, .5, 1, 2].map((speed, i) => <button key={speed} onClick={() => onSetTimeScale(speed)}
@@ -124,10 +133,11 @@ const GameHUD: React.FC<Props> = ({ gameState: state, onChange, onFocus, followi
       </button>
       <button className={control} onClick={() => {setHelp(false); setAbort(!abort);}} title="Abort mission" aria-label="Abort" aria-expanded={abort}><LogOut size={15}/></button>
     </header>
-    <Objectives state={state} onFocus={onFocus} />
+    {state.defence ? <DefencePanel state={state} onFocus={onFocus} onChange={onChange} onStart={onTogglePause} />
+      : <Objectives state={state} onFocus={onFocus} />}
     {((state.script.__counterBannerUntil as number) ?? 0) > state.time &&
       <div className="absolute top-14 left-1/2 -translate-x-1/2 bg-[#602921ed] p-3 font-semibold text-[#ffd0c0]">ENEMY COUNTERATTACK FROM CHURCH SQUARE</div>}
-    <aside aria-live="polite" className="absolute right-3 top-[54px] w-fit max-w-[44vw] flex flex-col gap-1 items-end">
+    <aside aria-live="polite" className={`absolute right-3 top-[54px] w-fit ${state.defence ? 'max-w-[41vw]' : 'max-w-[44vw]'} flex flex-col gap-1 items-end`}>
       {events.map((event, i) => <div key={i} style={{opacity: Math.min(1, 8 - (state.time - event.time))}}
         className="rounded-sm bg-[#0b181ee6] px-2 py-1.5 shadow-sm">
         <b className="mr-2 uppercase text-[10px] tracking-wider" style={{color: event.type === 'contact' || event.type === 'kill' ? colors.enemy : colors.player}}>{event.type}</b>

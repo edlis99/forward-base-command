@@ -15,18 +15,24 @@ export const SCREENED_VEHICLE_RANGE = .45;
 export function updateAwareness(state: GameState, dt: number): string[] {
   const msgs: string[] = [];
   const aliveUnits = state.units.filter(u => u.alive && !u.insideOf);
+  // Keep tied contacts in their original order and cache observer elevations per tick.
+  const observers: Record<Team, { unit: Unit; elevation: number }[]> = { player: [], enemy: [] };
+  for (const unit of aliveUnits) {
+    observers[unit.team].push({ unit, elevation: getTerrainAt(state.terrain, unit.pos.x, unit.pos.y)?.elevation ?? 1 });
+  }
 
   for (const target of aliveUnits) {
-    const opponents = aliveUnits.filter(u => u.team !== target.team);
+    const opponents = observers[target.team === 'player' ? 'enemy' : 'player'];
+    const terr = getTerrainAt(state.terrain, target.pos.x, target.pos.y);
+    const targetElev = terr?.elevation ?? 1;
 
     let bestRate = 0;
     let bestSpotter: Unit | null = null;
-    for (const sp of opponents) {
-      const d = distance(sp.pos, target.pos);
+    for (const { unit: sp, elevation } of opponents) {
       // High ground sees further: +20% sight range when clearly above the target.
-      const spotterElev = getTerrainAt(state.terrain, sp.pos.x, sp.pos.y)?.elevation ?? 1;
-      const targetElev = getTerrainAt(state.terrain, target.pos.x, target.pos.y)?.elevation ?? 1;
-      const reach = sp.sightRange * (spotterElev - targetElev > HIGH_GROUND ? 1.2 : 1);
+      const reach = sp.sightRange * (elevation - targetElev > HIGH_GROUND ? 1.2 : 1);
+      if (Math.abs(sp.pos.x - target.pos.x) > reach || Math.abs(sp.pos.y - target.pos.y) > reach) continue;
+      const d = distance(sp.pos, target.pos);
       if (d > reach) continue;
       const isHeli = sp.type === 'helicopter';
       const closeVehicle = (target.type === 'tank' || target.type === 'apc') && d <= reach * SCREENED_VEHICLE_RANGE;
@@ -39,7 +45,6 @@ export function updateAwareness(state: GameState, dt: number): string[] {
       // helicopters spot better
       if (isHeli) rate *= 1.4;
       // target concealment from terrain
-      const terr = getTerrainAt(state.terrain, target.pos.x, target.pos.y);
       if (terr) {
         if (target.type !== 'helicopter') rate *= terr.exposure ?? 1;
         rate *= 1 - Math.min(0.8, terr.concealment);

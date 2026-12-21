@@ -76,6 +76,10 @@ export function updateAI(state: GameState, dt: number) {
     }
   }
 
+  // The defence mission advances a wave on its assigned sectors. Ordinary
+  // flank and retreat orders would pull even the unreleased reserves forward.
+  if (state.defence) return;
+
   // Enemy ambushes may open fire together. Player hold-fire orders stay in force.
   for (const u of state.units) {
     if (!u.alive || u.insideOf || u.team === 'player' || u.stance !== 'hold_fire' || u.ambushReady) continue;

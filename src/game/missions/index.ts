@@ -4,6 +4,7 @@ import { CELL_SIZE } from '../constants';
 import { LEIPALINGIS_ANCHORS } from '../terrain';
 import { GEOGRAPHIC_SCALE } from '../maps/geography';
 import { STAGING_AREAS } from '../maps/leipalingis';
+import { defenceMission } from './defence';
 
 const tx = (gx: number) => gx * CELL_SIZE + CELL_SIZE / 2;
 const ty = (gy: number) => gy * CELL_SIZE + CELL_SIZE / 2;
@@ -341,6 +342,6 @@ export const leipalingisMission: MissionDef = {
   },
 };
 
-export const MISSIONS: MissionDef[] = [leipalingisMission];
-export function getMission(_id?: string): MissionDef { return leipalingisMission; }
-export { DEPLOYMENT_TOWNS };
+export const MISSIONS: MissionDef[] = [leipalingisMission, defenceMission];
+export function getMission(id?: string): MissionDef { return MISSIONS.find(m => m.id === id) ?? leipalingisMission; }
+export { DEPLOYMENT_TOWNS, defenceMission };

@@ -5,6 +5,7 @@ import { forcePanelHeight } from './forceLayout';
 import { UNIT_STATS } from '../game/constants';
 import { adjustSelectedCount, controllable, selectedUnits, selectionRoster, selectRosterType, selectUnits } from '../game/selection';
 import { coverState, takeCoverForSelected, unitStatus } from '../game/cover';
+import { isGarrisoned } from '../game/units';
 import { factionFor } from '../game/factions';
 
 const TYPES: { type: UnitType; label: string; icon: typeof Users }[] = [
@@ -38,7 +39,11 @@ export function SelectedForcePanel({ state, onChange, onFocus, following, onFoll
   const reserves = state.raas?.reserve.filter(q => q.team === 'player') ?? [];
   const firstArrival = Math.min(...reserves.map(q => q.readyAt));
   const select = (units: Unit[]) => mutate(() => selectUnits(state, units.map(u => u.id)));
-  const reinforcements = state.raas ? (
+  const reinforcements = state.defence ? (
+    <span className="hidden md:block shrink-0 text-[#b7e8a2]" title="Stationary infantry in buildings take reduced damage and suppression">
+      {available.filter(u => isGarrisoned(state, u)).length} garrisoned
+    </span>
+  ) : state.raas ? (
     <span className="hidden md:block shrink-0 text-[#9cb4b7]" title={state.objectives[1]?.description}>
       {reserves.length ? `Reserve ${reserves.length} · next in ${Math.max(0, Math.ceil(firstArrival - state.time))}s`
         : state.raas.fobs.some(f => f.team === 'player' && f.alive && f.hab?.built && !f.overrun) ? 'Forward spawn ready' : 'Main base'}
