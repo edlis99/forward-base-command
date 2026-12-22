@@ -193,9 +193,9 @@ export function muzzleFlash(pool: ParticlePool, r: Rnd, m: Shot) {
   const white: Rgb = m.warm > .5 ? [1.5, 1.05, .6] : [1.6, 1.35, .9];
   const rot = r() * TAU;
   if (m.light) {
-    pool.spawn({ layer: 'fire', tex: TEX.star, x, y, z, life: .06, size0: .13, size1: .17, rot, c0: white, c1: HOT1, a: 1, fadeIn: 0, fadeOut: .3 });
-    if (r() < .3) pool.spawn({ layer: 'smoke', tex: pick(TEX.smoke, r), x: x + dx * .04, y, z: z + dz * .04, vx: dx * .35, vz: dz * .35, vy: .06, drag: 1.2, wind: .5, life: range(r, .55, .85),
-      size0: .05, size1: .2, c0: GUNSMOKE0, c1: GUNSMOKE1, a: .2, rot });
+    pool.spawn({ layer: 'fire', tex: TEX.star, x, y, z, life: .06, size0: .048, size1: .077, rot, c0: white, c1: HOT1, a: 1, fadeIn: 0, fadeOut: .3 });
+    pool.spawn({ layer: 'smoke', tex: pick(TEX.smoke, r), x: x + dx * .009, y, z: z + dz * .009, vx: dx * .14, vz: dz * .14, vy: .052, drag: 2.8, wind: .16, life: range(r, .44, .75),
+      size0: .023, size1: .115, c0: GUNSMOKE0, c1: GUNSMOKE1, a: .37, rot });
     return;
   }
   if (!m.heavy) {
@@ -234,6 +234,19 @@ export interface Impact {
 }
 
 /** What a round does where it lands: sparks on armour, a puff of earth, dust. */
+export function wallChips(pool:ParticlePool, r:Rnd, face:{x:number; z:number; nx:number; nz:number}, y:number) {
+  const {x,z,nx,nz}=face;
+  pool.spawn({layer:'smoke',tex:pick(TEX.smoke,r),x:x+nx*.003,y,z:z+nz*.003,vx:nx*.077,vz:nz*.077,
+    vy:.035,drag:2.1,wind:.18,life:.42,size0:.018,size1:.097,c0:DUST0,c1:DUST1,a:.66,
+    rot:r()*TAU,fadeIn:.045});
+  for (let i=0;i<5;i++) {
+    const normal=.038+.12*r(), lateral=(r()-.5)*.24;
+    pool.spawn({layer:'smoke',tex:TEX.chunk,x,y,z,vx:nx*normal-nz*lateral,vz:nz*normal+nx*lateral,
+      vy:r()*.15,gravity:1.04,drag:.4,life:.58,size0:.004+r()*.004,size1:.003,
+      c0:DUST0,c1:DUST1,rot:r()*TAU,a:1,fadeIn:0,fadeOut:.69,ground:'stop'});
+  }
+}
+
 export function impact(pool: ParticlePool, r: Rnd, m: Impact) {
   const g = pool.ground(m.x, m.z), k = m.heavy ? 1 : m.light ? .45 : .7;
   if (m.hit && m.armour) {

@@ -5,8 +5,9 @@ import type { GameState } from '../game/types';
 import { visibleGround } from './visibleGround';
 import { animStep } from './animationClock';
 import { ATLAS_H, ATLAS_W, COLS, ROWS, buildAtlas } from './fxAtlas';
-import { makeTracerBuffers } from './combatFx';
+import { makeTracerBuffers, mulberry32 } from './combatFx';
 import { fxDirector } from './fxDirector';
+import { MAX_BRASS, MAX_MARKS } from './shotDetails';
 import { makeBuffers } from './combatParticles';
 
 /**
@@ -84,6 +85,41 @@ const STREAK_FRAGMENT = /* glsl */`
     #include <colorspace_fragment>
   }`;
 
+// One tiny broken rim with chipped facets and a dark recessed centre.
+// Use local triangles instead of transparent quads on deep facade batches.
+function chippedSurface() {
+  const pos:number[]=[], colour:number[]=[], rand=mulberry32(21);
+  const point=(angle:number,r:number)=>[r*Math.cos(angle),r*Math.sin(angle),0];
+  const vertex=(p:number[],value:number)=>{
+    pos.push(...p);
+    colour.push(value,value*.89,value*.74);
+  };
+  const n=19;
+  const edge=Array.from({length:n},(_,i)=>{
+    const angle=Math.PI*2*i/n;
+    return {angle,hole:point(angle,.27+rand()*.14),lip:point(angle,.61+rand()*.4)};
+  });
+  for (let i=0;i<n;i++) {
+    const a=edge[i],b=edge[(i+1)%n],t=.095+rand()*.28;
+    vertex([0,0,0],.003); vertex(a.hole,.014); vertex(b.hole,.01);
+    vertex(a.hole,.035); vertex(a.lip,t); vertex(b.lip,t*1.12);
+    vertex(b.lip,t*.9); vertex(b.hole,.018); vertex(a.hole,.04);
+    if (i%4===0) {
+      vertex(point(a.angle,.75),.04);
+      vertex(point(a.angle+.087,.79),.048);
+      vertex(point(a.angle+.14,1.31+rand()*.47),.13);
+    }
+    const r=1+rand()*.41;
+    vertex(point(a.angle,r),t);
+    vertex(point(a.angle,r+.1),t);
+    vertex(point(a.angle+.08,r+.04),t);
+  }
+  const geo=new THREE.BufferGeometry();
+  geo.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+  geo.setAttribute('color',new THREE.Float32BufferAttribute(colour,3));
+  return geo;
+}
+
 function createRig() {
   const atlas = new THREE.DataTexture(buildAtlas() as Uint8Array<ArrayBuffer>, ATLAS_W, ATLAS_H, THREE.RGBAFormat, THREE.UnsignedByteType);
   atlas.colorSpace = THREE.SRGBColorSpace;
@@ -131,12 +167,47 @@ function createRig() {
   streak.frustumCulled = false; streak.renderOrder = 22; streak.raycast = () => {};
 
   const group = new THREE.Group();
-  group.add(smoke.mesh, fire.mesh, streak);
+  // Spent brass and chipped wall faces are opaque, depth-tested instances.
+  const cases = new THREE.InstancedMesh(new THREE.CylinderGeometry(.00074,.00084,.0044,7),
+    new THREE.MeshStandardMaterial({color:'#e4ae55',metalness:.46,roughness:.36}),MAX_BRASS);
+  const scar = chippedSurface();
+  const marks=new THREE.InstancedMesh(scar,new THREE.MeshBasicMaterial({
+    vertexColors:true,polygonOffset:true,polygonOffsetUnits:-2,polygonOffsetFactor:-1,
+  }),MAX_MARKS);
+  const pose=new THREE.Object3D();
+  for (const mesh of [cases,marks]) {
+    mesh.frustumCulled=false; mesh.raycast=()=>{}; mesh.count=0;
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  }
+  group.add(smoke.mesh,fire.mesh,streak,cases,marks);
 
   const touch = (g: THREE.BufferGeometry, names: string[]) => { for (const n of names) g.getAttribute(n).needsUpdate = true; };
   return {
     group,
     update(state: GameState, cam: THREE.Vector3) {
+      const debris=fxDirector.debris;
+      pose.scale.setScalar(1);
+      cases.count=0;
+      for (const b of debris.brass) {
+        if (cam.distanceToSquared(b)>14) continue;
+        pose.position.set(b.x,b.y,b.z);
+        pose.rotation.set(0,b.age*.72+b.spin,b.angle,'YXZ');
+        pose.updateMatrix();
+        cases.setMatrixAt(cases.count++,pose.matrix);
+      }
+      marks.count=0;
+      for (const m of debris.marks) {
+        if (cam.distanceToSquared(m)>64) continue;
+        pose.position.set(m.x,m.y,m.z);
+        pose.scale.setScalar(m.size);
+        pose.rotation.set(0,m.yaw,m.spin);
+        pose.updateMatrix();
+        marks.setMatrixAt(marks.count++,pose.matrix);
+      }
+      for (const mesh of [cases,marks]) {
+        mesh.visible=mesh.count>0;
+        if (mesh.visible) mesh.instanceMatrix.needsUpdate=true;
+      }
       const c = { x: cam.x, y: cam.y, z: cam.z };
       for (const batch of [{ b: smoke, layer: 'smoke' as const }, { b: fire, layer: 'fire' as const }]) {
         const n = fxDirector.fill(batch.layer, batch.b.buffers, c);
@@ -150,6 +221,9 @@ function createRig() {
     dispose() {
       for (const g of [smoke.geometry, fire.geometry, streakGeometry]) g.dispose();
       for (const m of [smoke.material, fire.material, streakMaterial]) m.dispose();
+      for (const mesh of [cases,marks]) {
+        mesh.geometry.dispose(); mesh.material.dispose(); mesh.dispose();
+      }
       atlas.dispose();
     },
   };

@@ -1,3 +1,4 @@
+import { warmFieldAudio } from './fieldAudio';
 import { createBattleAudio } from './battleAudio';
 import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
@@ -131,6 +132,7 @@ export function AmbientSound({ gameStateRef }: { gameStateRef: React.MutableRefO
   const audio = useRef<ReturnType<typeof createBattleAudio> | null>(null);
   const focus = useRef({ x: 0, z: 0 });
   useEffect(() => {
+    warmFieldAudio();
     let ctx: AudioContext | undefined;
     const start = () => {
       if (!ctx && window.AudioContext) {

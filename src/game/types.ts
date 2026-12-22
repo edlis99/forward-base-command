@@ -68,6 +68,8 @@ export interface Unit {
   fatigue: number;
   stuckTimer: number;
   lastDamageTime: number;
+  /** Side of the last impact, used only for the reaction animation. */
+  impactSide?: number;
   passengers: string[]; insideOf: string | null;
   /** Vehicle the unit is walking toward to mount (cleared on board/abort). */
   boardTarget: string | null;
@@ -175,6 +177,9 @@ export interface Projectile {
   from: Position; to: Position; timer: number; hit: boolean; crit: boolean; team: Team;
   /** Who fired and at what (for drawing tracers and flashes at muzzle and target height). */
   shooter?: UnitType; targetType?: UnitType;
+  shooterId?: string; firedAt?: number;
+  shooterHeight?: number; targetHeight?: number;
+  targetFacing?: number;
   /** Height of the target's feet on the ramp at the instant of the shot, in cells. */
   targetLift?: number;
   /** Seconds the round is in the air in all (its timer at the start), so the scene can tell how far along it is. */
@@ -256,6 +261,7 @@ export type CommandMarkerType = 'move' | 'attack' | 'capture' | 'board' | 'hold'
 export interface CommandMarker {
   pos: Position;
   type: CommandMarkerType;
+  unloading?: boolean;
   team: Team;
   timer: number;
   max: number;

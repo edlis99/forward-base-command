@@ -1,3 +1,5 @@
+import { infantryPose, lowStances } from './infantryPose';
+import { firingPose, muzzleSamples, ramp, reloadProgress } from './infantryAction';
 import { rampPose } from './rampPose';
 import { dressInfantry } from './fieldKit';
 import { HATCH, SILL } from '../game/rampGeometry';
@@ -25,8 +27,6 @@ const FACTION_MODEL_PATHS = {
 };
 /** The Quaternius soldier's animation set also drives both Mixamo-rigged soldiers. */
 const ANIMATION_SOURCE = asset('union-rifleman');
-/** Where in the combat roll the soldier lies flat, arms forward: held as the prone / in-cover pose. */
-const PRONE_AT = .16;
 
 /** Where a unit's weapon should point (its live target), or null. */
 export type AimResolver = (unit: Unit) => Position | null;
@@ -123,23 +123,6 @@ function infantryClips(own: { scene: THREE.Group; animations: THREE.AnimationCli
   return clips;
 }
 
-/** Prone pose offset (model space): the held combat-roll frame, centred over the unit and resting on the ground. */
-const proneOffsets = new WeakMap<THREE.AnimationClip, THREE.Vector3>();
-function proneOffset(model: THREE.Object3D, roll: THREE.AnimationClip) {
-  let offset = proneOffsets.get(roll);
-  if (!offset) {
-    model = clone(model);
-    const mixer = new THREE.AnimationMixer(model);
-    const action = mixer.clipAction(roll); action.play(); mixer.setTime(roll.duration * PRONE_AT);
-    model.updateMatrixWorld(true);
-    const box = new THREE.Box3().setFromObject(model, true);
-    offset = new THREE.Vector3(-(box.min.x + box.max.x) / 2 + .02, -box.min.y + .002, -(box.min.z + box.max.z) / 2);
-    action.stop(); mixer.uncacheRoot(model);
-    proneOffsets.set(roll, offset);
-  }
-  return offset;
-}
-
 /** GLTF strips ':' and '.' from bone names. */
 const san = THREE.PropertyBinding.sanitizeNodeName;
 
@@ -150,9 +133,8 @@ const san = THREE.PropertyBinding.sanitizeNodeName;
  * stride). The clips hold a pistol one-handed; their arms are re-baked once
  * at load to hold the rifle in both hands (at low ready, across the chest on
  * the run, shouldered when aiming, firing or strafing, along the ground when
- * prone), and the rifle rides in the right hand. So both hands are on it at
- * every distance and through every blend, at no cost per frame. A flinch when
- * hit, a kick when firing, the death fall (the rifle stays in the hand).
+ * prone). The right wrist carries the rifle while the left operates the
+ * magazine. Kneeling and prone stances share the existing mixer.
  */
 function ImportedInfantry({ faction, unit, scale = 1 }: { faction: FactionId; unit?: Unit; scale?: number }) {
   const loaded = useGLTF(FACTION_MODEL_PATHS[faction].infantry);
@@ -175,6 +157,7 @@ function ImportedInfantry({ faction, unit, scale = 1 }: { faction: FactionId; un
     return m;
   }, [model, grip]);
   useEffect(() => () => { mount?.removeFromParent(); }, [mount]);
+  const actionPose = useMemo(() => infantryPose(model,mount), [model,mount]);
   const anim = useMemo(() => {
     const mixer = new THREE.AnimationMixer(model);
     const get = (name: string) => clips.find(c => c.name === name || c.name.endsWith('|' + name));
@@ -185,9 +168,10 @@ function ImportedInfantry({ faction, unit, scale = 1 }: { faction: FactionId; un
       if (once) { a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; }
       return a;
     };
-    const roll = get('Roll');
-    const prone = roll ? mixer.clipAction(roll) : null;
-    const offset = roll ? proneOffset(model, roll) : new THREE.Vector3();
+    const aim = get('Idle_Gun_Pointing');
+    const low = aim && lowStances(template,aim);
+    const prone = low ? mixer.clipAction(low.prone) : null;
+    const kneel = low ? mixer.clipAction(low.kneel) : null;
     const idle = action('Idle_Gun') ?? action('Idle_Gun_Pointing') ?? (clips[0] ? mixer.clipAction(clips[0]) : null);
     if (idle) {
       idle.play();
@@ -201,19 +185,19 @@ function ImportedInfantry({ faction, unit, scale = 1 }: { faction: FactionId; un
     const back = action('Run_Back'), leftward = action('Run_Left'), rightward = action('Run_Right');
     return {
       mixer, idle, aim: action('Idle_Gun_Pointing'), walk, run, runShoot, back, leftward, rightward,
-      shoot: action('Idle_Gun_Shoot', true) ?? action('Gun_Shoot', true), hit: action('HitRecieve', true), death: action('Death', true),
-      prone, offset, current: idle, lastFire: unit?.lastFireTime ?? 0, lastHit: unit?.lastDamageTime ?? 0, shotAt: -99, hitAt: -99, clock: 0,
+      shoot: action('Idle_Gun_Shoot', true) ?? action('Gun_Shoot', true), hit: action('HitRecieve', true), hitBack: action('HitRecieve_2',true), death: action('Death', true),
+      prone, kneel, stopAt: -99, downAt: -99, diedProne: false, wasRunning: false, current: idle, lastFire: unit?.lastFireTime ?? 0, lastHit: unit?.lastDamageTime ?? 0, shotAt: -99, hitAt: -99, clock: 0,
       speeds: new Map<THREE.AnimationAction | null, number>([[walk, stride(walk, 'x')], [run, stride(run, 'x')], [runShoot, stride(runShoot, 'x')],
         [back, stride(back, 'x')], [leftward, stride(leftward, 'z')], [rightward, stride(rightward, 'z')]]),
       running: false, recoil: 0,
     };
     // unit is read for its starting fire/damage times only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [model, clips]);
+  }, [model, clips, template]);
   useEffect(() => () => { anim.mixer.stopAllAction(); anim.mixer.uncacheRoot(model); }, [anim, model]);
   useFrame((_, dt) => {
     const a = anim, step = animStep(dt);
-    if (!a.idle || (unit && step === 0)) return;
+    if (!a.idle || (unit && step === 0 && a.clock > 0)) return;
     a.clock += step;
     const now = a.clock;
     let shot = false;
@@ -228,19 +212,29 @@ function ImportedInfantry({ faction, unit, scale = 1 }: { faction: FactionId; un
     const moving = speed > 1;
     // Direction of travel relative to where the soldier faces (he keeps facing a target while moving).
     const rel = unit && moving ? angleDelta(Math.atan2(unit.vel.y, unit.vel.x) - drawPose(unit).facing) : 0;
-    const down = !!unit && unit.alive && !moving && (unit.prone || (unit.inCover && !unit.targetPos));
+    const stance = unit ? firingPose(unit,moving) : 'stand';
+    const progress = unit ? reloadProgress(unit) : -1;
+    const side = unit?.impactSide ?? 1;
+    if (a.wasRunning && !moving && unit?.alive && !unit.transfer) a.stopAt = now;
+    if (unit && !unit.alive && a.downAt < 0) {
+      a.downAt = now;
+      a.diedProne = a.current === a.prone;
+    }
     if (a.running ? v < .27 : v > .3) a.running = !a.running;
+    a.wasRunning = a.running && moving;
     let want = a.idle, restart = false;
-    if (unit && !unit.alive && a.death) want = a.death;
+    if (unit && !unit.alive && a.death) want = a.diedProne ? a.prone : a.death;
     else if (unit?.transfer && moving) want = (unit.transfer.lift > 0 ? a.walk : a.run) ?? a.walk ?? a.idle;
-    else if (down && a.prone) want = a.prone;
-    else if (now - a.hitAt < .45 && a.hit) want = a.hit;
+    else if (stance === 'prone' && a.prone) want = a.prone;
+    else if (stance === 'kneel' && a.kneel) want = a.kneel;
+    else if (!moving && progress < 0 && now - a.hitAt < .39 && a.hit) want = side < 0 ? (a.hitBack ?? a.hit) : a.hit;
     else if (moving) {
       const firing = now - a.shotAt < 1.2;
       if (Math.abs(rel) > 2.2) want = (a.running ? a.back : a.walk) ?? a.walk ?? a.idle;
       else if (Math.abs(rel) > .96) want = (rel > 0 ? a.rightward : a.leftward) ?? a.walk ?? a.idle;
       else want = (a.running ? (firing && a.runShoot ? a.runShoot : a.run) : a.walk) ?? a.walk ?? a.run ?? a.idle;
     }
+    else if (progress > .04 && a.aim) want = a.aim;
     else if (now - a.shotAt < .5 && a.shoot) { want = a.shoot; restart = shot; }
     else if (unit && (unit.aiming || unit.engaging || unit.attackTarget) && a.aim) want = a.aim;
     if (want !== a.current || restart) {
@@ -248,10 +242,16 @@ function ImportedInfantry({ faction, unit, scale = 1 }: { faction: FactionId; un
       const last = a.current;
       const phase = last && a.speeds.has(last) && a.speeds.has(want)
         ? last.time / last.getClip().duration : 0;
-      if (want !== last) last?.fadeOut(.14);
-      want.reset().setEffectiveWeight(1).fadeIn(restart ? .04 : .14).play();
+      const fade = want === a.prone || last === a.prone ? .42 : want === a.kneel || last === a.kneel ? .27 :
+        shot || restart ? .05 : now - a.stopAt < .1 ? .23 : .14;
+      const blend = a.clock <= step ? 0 : fade;
+      if (want !== last && last) {
+        if (blend) last.fadeOut(blend);
+        else last.stop();
+      }
+      want.reset().setEffectiveWeight(1).play();
+      if (blend && want !== last) want.fadeIn(blend);
       if (phase) want.time = phase * want.getClip().duration;
-      if (want === a.prone) { want.time = want.getClip().duration * PRONE_AT; want.paused = true; }
       a.current = want;
     }
     // Leg cadence from ground speed, so the planted feet do not slide (the
@@ -263,35 +263,48 @@ function ImportedInfantry({ faction, unit, scale = 1 }: { faction: FactionId; un
       const ts = Math.min(want === a.walk ? (unit?.transfer ? 2.25 : 1.7) : 3.2, Math.max(want === a.walk ? .45 : .6, v / natural));
       want.timeScale = backwards ? -ts : ts;
     }
+    actionPose.restore();
     incline.restore();
     a.mixer.update(step);
-    // The held prone frame comes from a moving roll: centre it on the unit and lay it on the ground.
     const pose = poseRef.current;
     if (pose) {
-      const k = Math.min(1, step * 6), proneNow = want === a.prone;
-      pose.position.lerp(proneNow ? a.offset : ZERO, k);
+      const dead = a.downAt >= 0;
+      const fall = dead ? ramp(0, .68, now - a.downAt) : 0;
+      if (dead && a.diedProne) {
+        pose.position.y = -.012*fall;
+        a.prone!.paused = true;
+      }
+      if (dead && !a.diedProne && a.death) a.death.timeScale = side < 0 ? 1.13 : .94;
       const lean = unit?.transfer?.threat && moving ? 1 : 0;
       braced.current += (lean - braced.current) * (1 - Math.exp(-step * 15));
       if (unit?.alive && (unit.transfer || braced.current > .01)) {
         const recoil = Math.max(0, 1 - (now - a.hitAt) / .24);
         incline.apply(drawPose(unit).lift ?? unit.transfer?.lift ?? 0, unit.transfer?.direction === 'in', recoil, scale, braced.current);
       }
+      const braking = !moving && !dead && stance==='stand' && now-a.stopAt < .4
+        ? Math.sin(Math.PI * ramp(0,.40,now-a.stopAt)) : 0;
+      const hit = !unit?.transfer ? 1-ramp(0,.32,now-a.hitAt) : 0;
+      a.recoil = shot && unit?.alive ? 1 : a.recoil * Math.exp(-step * 18);
+      if (a.recoil < .01) a.recoil = 0;
+      if (mount) { mount.position.copy(grip.position); mount.quaternion.copy(grip.quaternion); }
+      actionPose.apply({progress,kick:a.recoil,hit,side,brake:braking,low:stance==='prone',fall});
+      if (shot && unit && mount) {
+        const muzzle = mount.localToWorld(new THREE.Vector3(.068,0,0));
+        const port = mount.localToWorld(new THREE.Vector3(-.007,.004,.004));
+        muzzleSamples.set(unit,{at:unit.lastFireTime,muzzle,port});
+      }
+      if (!mount || !a.recoil) return;
+      KICK.set(-.007 * a.recoil, 0, 0).multiply(grip.scale).applyQuaternion(grip.quaternion);
+      mount.position.add(KICK);
+      mount.quaternion.multiply(CLIMB.setFromAxisAngle(Z_AXIS, .12 * a.recoil));
     }
-    // Each shot kicks the rifle back and up in the hands for a moment.
-    if (!mount || (!shot && a.recoil === 0)) return;
-    a.recoil = shot && unit?.alive ? 1 : a.recoil * Math.exp(-step * 18);
-    if (a.recoil < .01) a.recoil = 0;
-    KICK.set(-.007 * a.recoil, 0, 0).multiply(grip.scale).applyQuaternion(grip.quaternion);
-    mount.position.copy(grip.position).add(KICK);
-    mount.quaternion.copy(grip.quaternion).multiply(CLIMB.setFromAxisAngle(Z_AXIS, .14 * a.recoil));
-  });
+  }, -.2);
   return <group name={`faction-model-${faction}-infantry`} userData={{ faction, unitType: 'infantry', imported: true }} dispose={null}>
     <group ref={poseRef}><primitive object={model} /></group>
     {mount && createPortal(<FactionWeapon faction={faction} />, mount)}
   </group>;
 }
 const KICK = new THREE.Vector3(), CLIMB = new THREE.Quaternion(), Z_AXIS = new THREE.Vector3(0, 0, 1);
-const ZERO = new THREE.Vector3();
 
 /**
  * Tank: the turret turns towards the target at a realistic traverse rate and

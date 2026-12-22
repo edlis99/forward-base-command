@@ -130,7 +130,7 @@ export const HOLDS: Record<'ready' | 'run' | 'aim' | 'prone', Hold> = {
  * listed (the death fall) keep their own arms; the rifle stays in the hand.
  */
 export const CLIP_HOLDS: Record<string, keyof typeof HOLDS> = {
-  Idle_Gun: 'ready', Walk: 'ready', HitRecieve: 'ready', Run: 'run',
+  Idle_Gun: 'ready', Walk: 'ready', HitRecieve: 'ready', HitRecieve_2: 'ready', Run: 'run',
   Idle_Gun_Pointing: 'aim', Idle_Gun_Shoot: 'aim', Gun_Shoot: 'aim', Run_Shoot: 'aim', Run_Back: 'aim', Run_Left: 'aim', Run_Right: 'aim',
   Roll: 'prone',
 };

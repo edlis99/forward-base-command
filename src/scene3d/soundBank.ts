@@ -1,7 +1,8 @@
-/** Short mono sources. Noise is seeded independently of simulation randomness.
+/** UI and incidental foley only. Weapons and reloads use the recorded bank. Noise is seeded independently of simulation randomness.
  * Pitch and early reflections vary again at playback. */
 export const lengths = {
-  light: .49, heavy: .95, cannon: .66, blast: 1.65, impact: .38, dirt: .2,
+  ricochet: .51, masonry: .25,
+  impact: .38, dirt: .2,
   select: .094, group: .15, command: .21, attack: .23, hold: .18, board: .24,
   pass: .138, gear: .164, ramp: .54, raise: .46, latch: .32, boot: .21, tread: .24, motor: 2,
 } as const;
@@ -48,6 +49,13 @@ export function synthCue(cue: Cue, rate: number, variant = 0) {
       const knock = Math.exp(-Math.abs(t-.019)*185) + .55*Math.exp(-Math.abs(t-.068)*123);
       v = (.5*band + .26*Math.sin(tau*1360*t) + .16*Math.sin(tau*2123*t)) * knock +
         .37*mid*Math.exp(-Math.abs(t-.051)*29);
+    } else if (cue === 'ricochet') {
+      const sweep = 970*t+202*(1-Math.exp(-11*t));
+      v = (.25*Math.sin(tau*sweep) + .12*Math.sin(tau*sweep*1.52) + .58*band) *
+        (1-Math.exp(-120*t))*Math.exp(-8*t) + .71*w*Math.exp(-134*t);
+    } else if (cue === 'masonry') {
+      v = (.54*w+.83*mid)*Math.exp(-t*66) +
+        (.63*band+.36*mid)*(Math.exp(-Math.abs(t-.05)*77)+.45*Math.exp(-Math.abs(t-.142)*63));
     } else if (cue === 'motor') {
       const cycle = 34*t + .038*Math.sin(tau*2.5*t);
       const diesel = Math.sin(tau*cycle) + .52*Math.sin(2*tau*cycle) + .36*Math.sin(4*tau*cycle);
@@ -66,17 +74,7 @@ export function synthCue(cue: Cue, rate: number, variant = 0) {
       v = (.31*ring + 1.2*mid + .54*band)*strike;
       if (hydraulic) v += (.13*Math.sin(tau*(326*t-103*t*t))+.24*mid+.06*band)*Math.sin(Math.PI*t/.54);
       if (steel) v += .28*Math.sin(tau*(2480*t-720*t*t))*Math.exp(-23*t);
-    } else {
-      const blast = cue === 'blast', rifle = cue === 'light', tank = cue === 'heavy';
-      const hz = (rifle ? 129 : tank ? 54 : blast ? 39 : 89) + variant*2;
-      const decay = rifle ? 24 : tank ? 7.8 : blast ? 4.9 : 14;
-      const crack = (w*.77 + air*.61) * Math.exp(-t*(blast ? 49 : 146));
-      const boom = Math.sin(tau*(hz*t + (rifle ? 1.4 : 2.4)*(1-Math.exp(-t*47))));
-      const body = (.56*boom*Math.exp(-decay*t) + 4.9*bass + 1.05*mid)*Math.exp(-t*decay);
-      const gas = (air*.48 + mid*.55)*Math.exp(-t*decay*1.95);
-      const clack = rifle ? band*.57*Math.exp(-Math.abs(t-.073)*145) : 0;
-      v = Math.tanh(crack + body + gas + clack);
-    }
+    } else v=0;
     const edge = Math.min(1,t*(cue === 'motor' ? 45 : 3200),(count-1-i)/rate*66);
     data[i] = edge ? Math.max(-1, Math.min(1, v*edge)) : 0;
   }

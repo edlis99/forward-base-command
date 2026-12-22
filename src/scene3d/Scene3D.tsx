@@ -614,7 +614,7 @@ function UnitsLayer({ gameStateRef, inputRef }: { gameStateRef: React.MutableRef
         // Follow the rendered triangles directly. Ease only the trench offset
         // so feet and wheels never lag behind the slope they are traversing.
         const sink = ref.userData.sink ?? 0;
-        ref.userData.sink = sink + ((inTrench ? -.08 : 0) - sink) * k;
+        ref.userData.sink = sink + ((inTrench ? (u.prone ? -.006 : -.042) : 0) - sink) * k;
         ref.userData.rampLift = pose.lift ?? u.transfer?.lift ?? 0;
         ref.position.y = gY + ref.userData.sink + ref.userData.rampLift;
         // Digging crouch: squash + slight bob — tweened too. Prone and in-cover
@@ -679,7 +679,7 @@ function UnitsLayer({ gameStateRef, inputRef }: { gameStateRef: React.MutableRef
         }
       }
     }
-  });
+  }, -.5);
 
   const state = gameStateRef.current;
   const renderNow = state.time;

@@ -2,6 +2,7 @@ import React, { Suspense, useMemo } from 'react';
 import { useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
 import type { FactionId } from '../game/factions';
+import { magazineFaces } from './magazine';
 import { RIFLE_LENGTH } from './soldierRig';
 
 import { bodyGeometry, bodyMaterial } from './modelGeometry';
@@ -26,8 +27,8 @@ const WEAPON_PATHS = {
   aster: 'scarl',
   vostran: 'ak74',
 };
-// A rifle has no moving submeshes. Combine the GLB primitives and sights
-// into one shared coloured mesh, keeping the wrist's calibrated origin.
+// The receiver and the magazine share immutable vertex data. The magazine
+// has a separate transform on each soldier so the support hand can carry it.
 const rifles = new WeakMap<THREE.Group,THREE.Mesh>();
 function rifleTemplate(scene: THREE.Group, faction: FactionId) {
   const ready = rifles.get(scene);
@@ -63,7 +64,18 @@ function rifleTemplate(scene: THREE.Group, faction: FactionId) {
   g.setAttribute('normal',new THREE.Float32BufferAttribute(normals,3));
   g.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));
   g.setIndex(indices);
+  const { fixed, magazine } = magazineFaces(g);
+  g.setIndex(fixed);
   const model = new THREE.Mesh(g,new THREE.MeshStandardMaterial({vertexColors:true, roughness:.58, metalness:.26}));
+  if (magazine.length) {
+    const piece = new THREE.BufferGeometry();
+    for (const [name, attr] of Object.entries(g.attributes)) piece.setAttribute(name,attr);
+    piece.setIndex(magazine);
+    const mag = new THREE.Mesh(piece, model.material);
+    mag.name = 'detachable-magazine';
+    mag.castShadow = mag.receiveShadow = true;
+    model.add(mag);
+  }
   model.castShadow = model.receiveShadow = true;
   rifles.set(scene,model);
   return model;

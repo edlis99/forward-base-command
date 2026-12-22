@@ -1,3 +1,5 @@
+import { infantryPose, lowStances } from '../scene3d/infantryPose';
+import { magazineFaces } from '../scene3d/magazine';
 import { rampPose } from '../scene3d/rampPose';
 import { dressInfantry } from '../scene3d/fieldKit';
 import { describe, expect, it } from 'vitest';
@@ -149,6 +151,81 @@ describe('baked two-handed rifle hold', () => {
     root.scale.setScalar(.27 / (box.max.y - box.min.y)); root.updateMatrixWorld(true);
     return { root, clips };
   }
+  it('keeps the sights up while kneeling and prone, and restores both arms after a magazine change', async () => {
+    const {root,clips} = await soldier('aster-rifleman-detailed.glb','union-rifleman.glb');
+    const template=new THREE.Group();
+    template.add(root);
+    const rig=SOLDIER_RIGS.aster;
+    const {clips:baked,grip}=bakeRifleHold(template,clips,rig);
+    const aim=baked.find(c=>c.name.endsWith('|Idle_Gun_Pointing'))!;
+    const pair=lowStances(template,aim);
+    expect(lowStances(template,aim)).toBe(pair);
+    const model=clone(template);
+    const mixer=new THREE.AnimationMixer(model);
+    const bone=(s:string)=>model.getObjectByName('mixamorig'+s)!;
+    const pos=(s:string)=>bone(s).getWorldPosition(new THREE.Vector3());
+    const rifle=new THREE.Group(), mag=new THREE.Object3D();
+    mag.name='detachable-magazine';
+    rifle.add(mag);
+    rifle.position.copy(grip.position); rifle.quaternion.copy(grip.quaternion); rifle.scale.copy(grip.scale);
+    bone('RightHand').add(rifle);
+    const pose=infantryPose(model,rifle);
+    for (const clip of [aim,pair.kneel,pair.prone]) {
+      mixer.stopAllAction(); mixer.clipAction(clip).play();
+      for (const t of [.1,.45,.75]) {
+        mixer.setTime(clip.duration*t); model.updateMatrixWorld(true);
+        const barrel=new THREE.Vector3(1,0,0).transformDirection(rifle.matrixWorld);
+        expect(barrel.x).toBeGreaterThan(.9);
+        expect(Math.abs(barrel.y)).toBeLessThan(.16);
+        if (clip===pair.kneel) {
+          expect(pos('RightLeg').y).toBeLessThan(.04);
+          expect(pos('LeftLeg').y).toBeGreaterThan(.06);
+        }
+        if (clip===pair.prone) {
+          expect(pos('Head').y).toBeLessThan(.104);
+          expect(pos('Head').x).toBeGreaterThan(pos('Hips').x+.06);
+        }
+        const start=pos('LeftHand'), wrist=pos('RightHand');
+        const base={progress:.36,kick:0,hit:0,brake:0,side:1,fall:0,low:clip===pair.prone};
+        pose.apply(base);
+        expect(mag.position.y).toBeLessThan(-.024);
+        expect(start.distanceTo(pos('LeftHand'))).toBeGreaterThan(.02);
+        expect(pos('LeftHand').distanceTo(mag.getWorldPosition(new THREE.Vector3()))).toBeLessThan(.05);
+        pose.restore();
+        pose.apply({...base,progress:.49});
+        expect(mag.visible).toBe(false);
+        pose.restore();
+        expect(mag.visible).toBe(true);
+        expect(mag.position.length()).toBe(0);
+        expect(pos('RightHand').distanceTo(wrist)).toBeLessThan(1e-6);
+        expect(pos('LeftHand').distanceTo(start)).toBeLessThan(1e-6);
+      }
+    }
+  });
+
+  it.each(['ak74','scarl'])('splits the complete %s magazine without taking the receiver with it', async name=>{
+    const {scene}=await load(name+'.glb');
+    const bounds=new THREE.Box3().setFromObject(scene);
+    const scale=.135/Math.max(...bounds.getSize(new THREE.Vector3()).toArray());
+    const m=new THREE.Matrix4().makeScale(scale,scale,scale)
+      .multiply(new THREE.Matrix4().setPosition(bounds.getCenter(new THREE.Vector3()).negate()));
+    const mag=new THREE.Box3(), body=new THREE.Box3();
+    scene.traverse(o=>{
+      if (!(o instanceof THREE.Mesh)) return;
+      const g=o.geometry.clone().applyMatrix4(m.clone().multiply(o.matrixWorld));
+      const {fixed,magazine}=magazineFaces(g);
+      expect(fixed.length+magazine.length).toBe(g.index?.count??g.attributes.position.count);
+      for (const [indices,box] of [[fixed,body],[magazine,mag]] as const) {
+        for (const i of indices) box.expandByPoint(new THREE.Vector3().fromBufferAttribute(g.attributes.position,i));
+      }
+    });
+    expect(body.min.x).toBeLessThan(-.06);
+    expect(body.max.x).toBeGreaterThan(.06);
+    expect(mag.min.y).toBeLessThan(-.015);
+    expect(mag.max.x-mag.min.x).toBeLessThan(.036);
+    expect(mag.max.y).toBeGreaterThan(-.012);
+  });
+
   it('keeps both hands on the rifle in every baked clip, frame by frame, for both soldiers', async () => {
     const soldiers = [
       { ...(await soldier('union-rifleman.glb')), rig: SOLDIER_RIGS.vostran },

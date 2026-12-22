@@ -870,6 +870,10 @@ export function updateCombat(unit: Unit, dt: number, state: GameState): { killMs
   state.projectiles.push({
     from: { ...unit.pos }, to: projTarget,
     timer: flight, life: flight,
+    shooterId: unit.id, firedAt: state.time,
+    shooterHeight: unit.type === 'infantry' ? unit.prone ? .022 : unit.inCover ? .068 : .098 : undefined,
+    targetHeight: target.type === 'infantry' ? target.prone ? .019 : target.inCover ? .054 : .08 : undefined,
+    targetFacing: target.facing,
     hit: isHit, crit: isCrit, team: unit.team, shooter: unit.type, targetType: target.type, targetLift: target.transfer?.lift,
   });
   // The squad can react to the origin of a shot (even a miss), never to
@@ -917,6 +921,7 @@ export function updateCombat(unit: Unit, dt: number, state: GameState): { killMs
 
   target.health -= dmg;
   target.lastDamageTime = state.time;
+  if (target.type === 'infantry') target.impactSide = Math.sin(angleBetween(target.pos,unit.pos)-target.facing) < 0 ? -1 : 1;
   target.suppression = Math.min(1, target.suppression + (targetEntrenched ? 0.1 : 0.3) * suppressScale);
   for (const ally of state.units) {
     if (ally.alive && ally.team === target.team && ally.id !== target.id) {

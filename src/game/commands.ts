@@ -30,9 +30,9 @@ export type CommandResult = { ok: true } | { ok: false; reason: string };
 export const MAX_COMMAND_UNITS = 200;
 const STANCES: Stance[] = ['aggressive', 'defend', 'hold_fire', 'tight'] as Stance[];
 
-export function pushMarker(state: GameState, type: CommandMarkerType, pos: Position, team: Team = 'player') {
+export function pushMarker(state: GameState, type: CommandMarkerType, pos: Position, team: Team = 'player', unloading = false) {
   const max = type === 'hold' ? 0.9 : 0.6;
-  state.commandMarkers.push({ pos: { x: pos.x, y: pos.y }, type, team, timer: max, max });
+  state.commandMarkers.push({ pos: { x: pos.x, y: pos.y }, type, team, timer: max, max, ...(unloading && { unloading }) });
 }
 
 const fail = (reason: string): CommandResult => ({ ok: false, reason });
@@ -199,7 +199,7 @@ export function applyCommand(state: GameState, team: Team, cmd: Command): Comman
         if (apc.ramp) continue;
         for (const unit of state.units.filter(u => u.boardTarget === apc.id)) clearUnitOrders(unit);
         const count = startUnload(state, apc);
-        if (count) pushMarker(state, 'board', apc.pos, team);
+        if (count) pushMarker(state, 'board', apc.pos, team, true);
         state.eventLog.unshift({ message: count ? `APC unloading ${count} infantry` : 'APC: no safe dismount space or no passengers', time: state.time, type: 'info' });
       }
       return { ok: true };

@@ -1,8 +1,8 @@
 import React from 'react';
 import { useState } from 'react';
-import { Flag, Keyboard, LocateFixed, LogOut, Pause, Play, Volume2, VolumeX, X } from 'lucide-react';
+import { Flag, Keyboard, LocateFixed, LogOut, Pause, Play, Radio, Volume2, VolumeX, X } from 'lucide-react';
 import { attackIndex } from '../game/raas';
-import { toggleMute, useMuted } from '../scene3d/audioPreference';
+import { toggleMute, toggleVoices, useMuted, useVoices } from '../scene3d/audioPreference';
 import { GameState, UnitType, Stance, FormationType, DebugFlags } from '../game/types';
 import { SelectedForcePanel } from './SelectedForcePanel';
 import { Position } from '../game/types';
@@ -97,7 +97,7 @@ function Objectives({ state, onFocus }: { state: GameState; onFocus: Props['onFo
 const GameHUD: React.FC<Props> = ({ gameState: state, onChange, onFocus, following, onFollow, inspecting, onInspect, onSpawn, onStance, onHold, onTogglePause, onExit, onDig, onUnload, onFormation, onToggleDebug, onSetTimeScale }) => {
   const [help, setHelp] = useState(false);
   const [abort, setAbort] = useState(false);
-  const muted = useMuted();
+  const muted = useMuted(), voices = useVoices();
   const match = state.raas;
   const stats = state.defence && battleStats(state);
   const limit = state.defence ? DEFENCE_DURATION : match?.rules.timeLimit;
@@ -130,6 +130,8 @@ const GameHUD: React.FC<Props> = ({ gameState: state, onChange, onFocus, followi
         className={`${control} ${state.paused ? 'bg-[#f5cb79] text-[#101a1c] hover:bg-[#ffdc99]' : 'bg-white/10'}`}>
         {state.paused ? <Play size={14} /> : <Pause size={14} />}<span className="hidden md:inline">{state.paused ? 'Resume' : 'Pause'}</span>
       </button>
+      <button className={control} onClick={toggleVoices} title={voices ? 'Turn off radio voices' : 'Turn on radio voices'}
+        aria-label="Radio voices" aria-pressed={voices}><Radio size={16} className={voices ? 'text-amber-300' : 'opacity-40'}/></button>
       <button className={control} onClick={toggleMute} title="Sound (M)" aria-label={muted ? 'Unmute' : 'Mute'}>{muted ? <VolumeX size={16}/> : <Volume2 size={16}/>}</button>
       <button className={control} aria-expanded={help} aria-label="Controls" onClick={() => {setAbort(false); setHelp(!help);}}>
         <Keyboard size={17} /><span className="hidden lg:inline">Controls</span>
