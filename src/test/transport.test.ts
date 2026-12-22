@@ -186,3 +186,188 @@ describe('APC transfers under fire', () => {
     }
   });
 });
+
+describe('ramp interruptions', () => {
+  it('backs down from the current step, waits for the foot before holding and stays exposed', () => {
+    const {state, first, second, carrier, shooter, ticks} = setup();
+    carrier.passengers = [second.id];
+    first.insideOf = null;
+    first.pos.x -= 14;
+    first.spottedByEnemy = true;
+    first.detectionLevel = 1;
+    shooter.attackTimer = 1.15;
+    applyCommand(state,'player',{type:'board',unitIds:[first.id],apcId:carrier.id});
+    ticks(19);
+    const start = first.transfer!.lift;
+    const x = first.pos.x;
+    expect(start).toBeGreaterThan(.02);
+    applyCommand(state,'player',{type:'hold',unitIds:[first.id]});
+    ticks(1);
+    expect(first.pos.x).toBeLessThan(x);
+    expect(x - first.pos.x).toBeLessThan(.3);
+    expect(first.transfer!.lift).toBeLessThan(start);
+    expect(first.transfer!.lift).toBeGreaterThan(0);
+    const pausedAt = {...first.pos};
+    state.paused = true;
+    ticks(40);
+    expect(first.pos).toEqual(pausedAt);
+    state.paused = false;
+    ticks(4);
+    expect(first.health).toBeLessThan(first.maxHealth);
+    expect(first.transfer!.lift).toBeGreaterThan(0);
+    ticks(14);
+    expect(first.insideOf).toBeNull();
+    expect(carrier.passengers).toEqual([second.id]);
+    expect(first.transfer).toBeUndefined();
+    expect(first.order).toBe('hold_position');
+    expect(first.homePos).toEqual(first.pos);
+    expect(first.pos.x).toBeCloseTo(carrier.pos.x - .326*32);
+  });
+
+  it('waits for solid ground before digging, including a cancellation at the top step', () => {
+    const {state, first, second, carrier, shooter, ticks} = setup();
+    carrier.passengers = [second.id];
+    first.insideOf = null;
+    first.pos.x -= 14;
+    shooter.stance = 'hold_fire';
+    applyCommand(state,'player',{type:'board',unitIds:[first.id],apcId:carrier.id});
+    ticks(27);
+    expect(first.transfer!.lift).toBeCloseTo(.062);
+    applyCommand(state,'player',{type:'dig',unitIds:[first.id]});
+    ticks(9);
+    expect(first.transfer!.lift).toBeGreaterThan(0);
+    expect(first.digTimer).toBe(0);
+    expect(carrier.ramp!.angle).toBeGreaterThan(Math.PI/2);
+    ticks(12);
+    expect(first.transfer).toBeUndefined();
+    expect(first.digTimer).toBeGreaterThan(0);
+    expect(first.insideOf).toBeNull();
+    expect(first.order).toBe('entrench');
+  });
+
+  it('delays the next boarder until the reversing soldier has cleared the ramp', () => {
+    const {state, first, second, carrier, shooter, ticks} = setup();
+    carrier.passengers = [];
+    first.insideOf = second.insideOf = null;
+    first.pos.x -= 14;
+    second.pos.x -= 19;
+    shooter.stance = 'hold_fire';
+    applyCommand(state,'player',{type:'board',unitIds:[first.id,second.id],apcId:carrier.id});
+    ticks(25);
+    const close = carrier.ramp!.close;
+    applyCommand(state,'player',{type:'move',unitIds:[first.id],x:930,y:972});
+    ticks(1);
+    expect(carrier.ramp!.close).toBeGreaterThan(close);
+    expect(first.transfer!.reverseAt).toBeDefined();
+    for (let i=0; i<40 && first.transfer; i++) {
+      expect(second.transfer!.lift).toBe(0);
+      expect(carrier.ramp!.angle).toBeGreaterThan(Math.PI/2);
+      ticks(1);
+    }
+    ticks(50);
+    expect(first.pos.x).toBeLessThan(carrier.pos.x - .326*32);
+    expect(first.insideOf).toBeNull();
+    expect(second.insideOf).toBe(carrier.id);
+    expect(carrier.passengers).toEqual([second.id]);
+  });
+
+  it('holds the remaining passengers inside if another vehicle rolls under the ramp', () => {
+    const {state, first, second, carrier, shooter, ticks, unload} = setup();
+    shooter.stance = 'hold_fire';
+    unload(); ticks(8);
+    state.units.push(createUnit('tank','player',carrier.pos.x-14,carrier.pos.y));
+    ticks(45);
+    expect(first.insideOf).toBe(carrier.id);
+    expect(second.insideOf).toBe(carrier.id);
+    expect(first.transfer).toBeUndefined();
+    expect(second.transfer).toBeUndefined();
+    expect(carrier.ramp).toBeUndefined();
+  });
+
+  it.each([0, Math.PI/2, -2.37])('routes around the hull from rear fire at yaw %f and reserves separate sheltered slots', angle => {
+    const {state, first, second, carrier, shooter, ticks, unload} = setup(angle);
+    unload(); ticks(14);
+    expect(first.transfer?.threat?.pos).toEqual(shooter.pos);
+    shooter.stance = 'hold_fire';
+    ticks(14);
+    expect(first.transfer?.diverted).toBe(true);
+    for (let i=0;i<60;i++) {
+      ticks(1);
+      const dx = (first.pos.x - carrier.pos.x)/32, dy = (first.pos.y - carrier.pos.y)/32;
+      const along = dx*Math.cos(angle) + dy*Math.sin(angle);
+      const lateral = dy*Math.cos(angle) - dx*Math.sin(angle);
+      if (along > -.218 && along < .234) expect(Math.abs(lateral)).toBeGreaterThan(.093);
+    }
+    expect(Math.hypot(first.pos.x-second.pos.x, first.pos.y-second.pos.y)).toBeGreaterThan(4.7);
+    for (const u of [first,second]) {
+      expect(u.transfer).toBeUndefined();
+      expect(screenedByArmour(state, shooter, u)).toBe(true);
+      expect(u.inCover).toBe(false);
+    }
+    const hp = first.health;
+    shooter.stance = 'defend';
+    shooter.attackTarget = first.id;
+    first.spottedByEnemy = true;
+    updateCombat(shooter,.05,state);
+    expect(first.health).toBe(hp);
+  });
+
+  it('reacts to a near miss, not later movement of the unseen shooter', () => {
+    const {state, first, carrier, shooter, ticks, unload} = setup();
+    shooter.pos = {x:carrier.pos.x - 9,y:carrier.pos.y - 78};
+    shooter.facing = Math.PI/2;
+    state.random = () => .99;
+    unload(); ticks(14);
+    expect(first.health).toBe(first.maxHealth);
+    const source = {...shooter.pos};
+    expect(first.transfer?.threat?.pos).toEqual(source);
+    shooter.stance = 'hold_fire';
+    shooter.pos.y += 156;
+    ticks(16);
+    expect(first.transfer?.threat?.pos).toEqual(source);
+    expect(first.transfer?.diverted).toBe(true);
+    ticks(30);
+    expect(first.pos.y).toBeGreaterThan(carrier.pos.y);
+    expect(screenedByArmour(state, shooter, first)).toBe(false);
+    shooter.pos = source;
+    expect(screenedByArmour(state, shooter, first)).toBe(true);
+  });
+});
+
+describe('full carrier clearance', () => {
+  it.each([[ -78, 0 ],[ -31,-74 ],[ -9, -78 ]])('keeps four soldiers apart during a dismount under fire from %i, %i', (dx,dy) => {
+    const {state, first, second, carrier, shooter, ticks, unload} = setup();
+    const group = [first,second];
+    for (let i=0; i<2; i++) {
+      const u = createUnit('infantry','player',carrier.pos.x,carrier.pos.y);
+      u.insideOf = carrier.id;
+      u.stance = 'hold_fire';
+      group.push(u);
+      carrier.passengers.push(u.id);
+      state.units.push(u);
+    }
+    shooter.pos = {x:carrier.pos.x + dx,y:carrier.pos.y + dy};
+    shooter.facing = Math.atan2(-dy, -dx-7);
+    unload(); ticks(14);
+    expect(first.transfer?.threat).toBeDefined();
+    shooter.stance = 'hold_fire';
+    // Cancel pursuit as well as firing so the shot angle stays constant.
+    applyCommand(state,'enemy',{type:'hold',unitIds:[shooter.id]});
+    const origin = {...shooter.pos};
+    let minimum = Infinity;
+    for (let tick=0; tick<125; tick++) {
+      ticks(1);
+      const walking = group.filter(u=>!u.insideOf);
+      for (const [i,u] of walking.entries()) for (const v of walking.slice(i+1)) {
+        minimum = Math.min(minimum, Math.hypot(u.pos.x-v.pos.x,u.pos.y-v.pos.y)/32);
+      }
+    }
+    expect(carrier.passengers.length).toBe(0);
+    expect(shooter.pos).toEqual(origin);
+    expect(minimum).toBeGreaterThan(.065);
+    for (const u of group) {
+      expect(u.transfer).toBeUndefined();
+      expect(screenedByArmour(state, shooter, u)).toBe(true);
+    }
+  });
+});

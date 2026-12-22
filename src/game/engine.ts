@@ -151,7 +151,7 @@ export function update(state: GameState, input: InputState, dt: number) {
   // Dig-on-arrive: units flagged by digTrenchLineForSelected start entrenching at destination
   for (const unit of state.units) {
     if (!unit.alive) continue;
-    if (!unit.digOnArrive) continue;
+    if (unit.transfer || !unit.digOnArrive) continue;
     if (unit.targetPos || unit.path.length > 0 || unit.waypoints.length > 0) continue;
     const cell = getTerrainAt(state.terrain, unit.pos.x, unit.pos.y);
     if (cell && cell.type !== 'trench' && canDigHere(cell)) {
@@ -163,7 +163,7 @@ export function update(state: GameState, input: InputState, dt: number) {
 
   // Dig progress
   for (const unit of state.units) {
-    if (!unit.alive || unit.order !== 'entrench' || unit.type !== 'infantry') continue;
+    if (!unit.alive || unit.transfer || unit.order !== 'entrench' || unit.type !== 'infantry') continue;
     if (unit.suppression > 0.4) continue;
     const cell = getTerrainAt(state.terrain, unit.pos.x, unit.pos.y);
     if (!canDigHere(cell)) { unit.order = 'idle'; unit.digTimer = 0; continue; }

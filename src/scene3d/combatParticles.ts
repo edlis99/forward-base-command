@@ -158,6 +158,15 @@ const GUNSMOKE0: Rgb = [.82, .79, .74], GUNSMOKE1: Rgb = [.66, .64, .6];
 const DUST0: Rgb = [.74, .64, .48], DUST1: Rgb = [.66, .59, .48];
 const HOT0: Rgb = [1.5, 1.15, .6], HOT1: Rgb = [.8, .24, .06];
 
+export function bootDust(pool: ParticlePool, r: Rnd, x: number, z: number) {
+  pool.spawn({
+    layer: 'smoke', tex: pick(TEX.smoke, r), x, y: pool.ground(x,z) + .008, z,
+    vx: range(r,-.022,.022), vz: range(r,-.022,.022), vy: .05, drag: .85, wind: .18,
+    life: .54, size0: .018, size1: .092, lift: .055, a: .29,
+    c0: DUST0, c1: DUST1, fadeIn: .043, fadeOut: .31, rot: r()*TAU, spin: range(r,-1,1),
+  });
+}
+
 /** One alternating puff per length of track, with stronger lift on gravel. */
 export function vehicleDust(pool: ParticlePool, r: Rnd, x: number, z: number, loose: boolean) {
   pool.spawn({

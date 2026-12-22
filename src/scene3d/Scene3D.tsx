@@ -54,7 +54,7 @@ import { EffectsLayer } from './CombatFx';
 import { factionFor } from '../game/factions';
 import { FactionUnitModel, TacticalModel } from './FactionModels';
 import { setAnimationStep } from './animationClock';
-import { approachFormation, followBounds } from './selectionCamera';
+import { approachFormation, followBounds, inspectedUnit, inspectionFrame } from './selectionCamera';
 import { BattleFrame, drawPose } from './battleFrame';
 import { coverLabel, isOccupyableCover, coverState, unitStatus } from '../game/cover';
 import { controllable, selectUnits } from '../game/selection';
@@ -619,7 +619,7 @@ function UnitsLayer({ gameStateRef, inputRef }: { gameStateRef: React.MutableRef
         ref.position.y = gY + ref.userData.sink + ref.userData.rampLift;
         // Digging crouch: squash + slight bob — tweened too. Prone and in-cover
         // soldiers now lie down in their animation instead of being squashed.
-        const isDigging = u.order === 'entrench';
+        const isDigging = !u.transfer && u.order === 'entrench';
         const proneTarget = isDigging ? 0.62 : 1;
         const bob = isDigging ? 1 + Math.sin(t * 8) * 0.08 : 1;
         const curY = ref.scale.y;
@@ -641,6 +641,13 @@ function UnitsLayer({ gameStateRef, inputRef }: { gameStateRef: React.MutableRef
           bl.scale.set(s3, s3, s3);
           ((bl as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = 0.35 + u.detectionLevel * 0.5;
         }
+      }
+      if (inputRef.current.inspectionId) {
+        for (const refs of [selRefs, previewRefs, hoverRefs, suppRefs]) {
+          const marker = refs.current.get(u.id);
+          if (marker) marker.visible = false;
+        }
+        continue;
       }
       // On a bridge the rings ride above the deck's kerbs instead of cutting
       // through them. (Grass never hides them: it is drawn without depth.)
@@ -737,7 +744,7 @@ function UnitsLayer({ gameStateRef, inputRef }: { gameStateRef: React.MutableRef
           </mesh>
 
           {/* digging visuals: progress ring + growing dirt mound parapet */}
-          {u.order === 'entrench' && (
+          {!u.transfer && !inputRef.current.inspectionId && u.order === 'entrench' && (
             <group>
               <mesh position={[0, 0.6, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={() => null}>
                 <ringGeometry args={[0.4, 0.48, 24, 1, 0, Math.min(Math.PI * 2, (u.digTimer / 6) * Math.PI * 2)]} />
@@ -1404,6 +1411,8 @@ function CameraRig({ stream, inputRef, gameStateRef, inset, tilt }: { tilt: Reac
   const distRef = useRef(30), zoomTo = useRef(30);
   const tiltNow = useRef(tilt.current);
   const tracking = useRef(false);
+  const inspection = useRef<{ centre: {x:number; z:number}; zoom:number; yaw:number; orbit:number } | null>(null);
+  const focusLift = useRef(0);
   // Zooming in closes on the ground point under the cursor.
   const anchorRef = useRef<{ x: number; z: number } | null>(null);
   const raycaster = useMemo(() => new THREE.Raycaster(), []), ndc = useMemo(() => new THREE.Vector2(), []);
@@ -1416,6 +1425,10 @@ function CameraRig({ stream, inputRef, gameStateRef, inset, tilt }: { tilt: Reac
       const factor = Math.exp(Math.max(-300, Math.min(300, e.deltaY)) * .0015);
       const next = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoomTo.current * factor));
       anchorRef.current = null;
+      if (inputRef.current.inspectionId) {
+        zoomTo.current = Math.min(5, next);
+        return;
+      }
       if (next < zoomTo.current && !inputRef.current.followSelection) {
         // The ground point under the cursor: a ray from the camera through it
         // onto the ground level of the view (right after a pan as well).
@@ -1441,7 +1454,46 @@ function CameraRig({ stream, inputRef, gameStateRef, inset, tilt }: { tilt: Reac
   }, [camera, raycaster, ndc, gl, gameStateRef, inputRef]);
   useFrame((_, dt) => {
     const keys = inputRef.current.keys;
-    const followed = followBounds(inputRef.current, gameStateRef.current.units);
+    const input = inputRef.current;
+    const wasInspecting = !!input.inspectionId;
+    const subject = inspectedUnit(input, gameStateRef.current.units);
+    const followed = followBounds(input, gameStateRef.current.units);
+    const rotation = (Number(keys.has('q')) - Number(keys.has('e'))) * 1.4 * Math.min(dt, .1);
+    const smooth = 1 - Math.exp(-Math.min(.1, dt) * 11);
+    if (subject) {
+      anchorRef.current = null;
+      const entering = !inspection.current;
+      const shot = inspection.current ??= {
+        centre: {...targetRef.current}, zoom: zoomTo.current, yaw: yawRef.current, orbit: -.85,
+      };
+      shot.orbit += rotation;
+      const frame = inspectionFrame(subject, shot.orbit);
+      if (entering) zoomTo.current = frame.distance;
+      const delta = frame.yaw - yawRef.current;
+      yawRef.current += smooth * Math.atan2(Math.sin(delta), Math.cos(delta));
+      // Centre the subject in the portion above the bottom command panel.
+      const {fov} = cameraFraming(zoomTo.current, tiltNow.current);
+      const shift = (inset - 44) / size.height * zoomTo.current * Math.tan(fov * Math.PI / 360) /
+        Math.sin(tiltNow.current * Math.PI / 180);
+      frame.x += Math.sin(yawRef.current) * shift;
+      frame.z += Math.cos(yawRef.current) * shift;
+      approachFormation(targetRef.current, frame, distRef.current, dt);
+      focusLift.current += (frame.height - focusLift.current) * smooth;
+    } else {
+      focusLift.current *= 1 - smooth;
+      const shot = inspection.current;
+      if (shot) {
+        // Explicit return restores the saved map view. Panning takes over
+        // where the player is looking, while Home and the minimap recenter.
+        if (!wasInspecting && !followed) targetRef.current = shot.centre;
+        if (!wasInspecting || keys.has('home') || input.cameraFocus || followed) {
+          zoomTo.current = shot.zoom;
+          yawRef.current = shot.yaw;
+        }
+        inspection.current = null;
+      }
+      yawRef.current += rotation;
+    }
     if (followed) {
       anchorRef.current = null;
       if (!tracking.current) {
@@ -1451,7 +1503,7 @@ function CameraRig({ stream, inputRef, gameStateRef, inset, tilt }: { tilt: Reac
         zoomTo.current = Math.min(MAX_ZOOM, Math.max(5.5, framing * Math.tan(25 * Math.PI / 180) / Math.tan(fov * Math.PI / 360)));
       }
       approachFormation(targetRef.current, followed, distRef.current, dt);
-    } else if (tracking.current) {
+    } else if (tracking.current && !subject) {
       zoomTo.current = distRef.current;
     }
     tracking.current = !!followed;
@@ -1479,8 +1531,6 @@ function CameraRig({ stream, inputRef, gameStateRef, inset, tilt }: { tilt: Reac
       }
     }
     // Q / E rotate the view; WASD pans relative to where the camera looks.
-    if (keys.has('q')) yawRef.current += 1.4 * Math.min(dt, .1);
-    if (keys.has('e')) yawRef.current -= 1.4 * Math.min(dt, .1);
     const yaw = yawRef.current, fx = -Math.sin(yaw), fz = -Math.cos(yaw), rx = Math.cos(yaw), rz = -Math.sin(yaw);
     if (keys.has('w') || keys.has('arrowup')) { targetRef.current.x += fx * sp; targetRef.current.z += fz * sp; }
     if (keys.has('s') || keys.has('arrowdown')) { targetRef.current.x -= fx * sp; targetRef.current.z -= fz * sp; }
@@ -1493,7 +1543,7 @@ function CameraRig({ stream, inputRef, gameStateRef, inset, tilt }: { tilt: Reac
     const eased = oldTilt + (tilt.current - oldTilt) * (1 - Math.exp(-Math.min(dt, .1) * 12));
     const wanted = Math.abs(eased - tilt.current) < .02 ? tilt.current : eased;
     const { x, z } = targetRef.current;
-    const ty = surfaceY(x, z);
+    const ty = surfaceY(x, z) + focusLift.current;
     camera.userData.focusY = ty;
     const place = (distance: number, progress: number) => {
       tiltNow.current = oldTilt + (wanted - oldTilt) * progress;
@@ -1649,7 +1699,8 @@ const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, input
   const inset = forcePanelHeight(gameStateRef.current) + 8;
   const mapSize = highQuality ? level.shadowMap : 2048;
   const unitBadges = useRef(new Map<string, HTMLButtonElement>());
-  const badges = unitBadgesFor(gameStateRef.current);
+  const inspecting = !!inputRef.current.inspectionId;
+  const badges = inspecting ? [] : unitBadgesFor(gameStateRef.current);
   const settlementLabels = useRef(new Map<string, HTMLDivElement>());
 
   return (
@@ -1707,12 +1758,12 @@ const Scene3D: React.FC<Omit<SceneProps, 'overlayRef'>> = ({ gameStateRef, input
         <AmbientSound gameStateRef={gameStateRef} />
         <UnitsLayer gameStateRef={gameStateRef} inputRef={inputRef} />
         <GhostContactsLayer gameStateRef={gameStateRef} />
-        <PathsLayer gameStateRef={gameStateRef} />
+        {!inspecting && <PathsLayer gameStateRef={gameStateRef} />}
         <MovementDebugLayer gameStateRef={gameStateRef} />
         {highQuality && level.post && <PostEffects occlusion={level.occlusion} />}
         <QualityGovernor active={highQuality} resetKey={highQuality} onLevel={setQuality} />
         <StartupGate onLinked={() => setStarted(true)} onReady={onReady} />
-        <CommandMarkersLayer gameStateRef={gameStateRef} />
+        {!inspecting && <CommandMarkersLayer gameStateRef={gameStateRef} />}
         <EffectsLayer gameStateRef={gameStateRef} />
         <Ground gameStateRef={gameStateRef} inputRef={inputRef} onChange={onChange} />
         <SelectionOverlayUpdater inputRef={inputRef} overlayRef={overlayRef} />

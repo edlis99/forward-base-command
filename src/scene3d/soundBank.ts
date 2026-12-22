@@ -1,9 +1,9 @@
 /** Short mono sources. Noise is seeded independently of simulation randomness.
- * Only shots have variants. Pitch and early reflections vary again at playback. */
+ * Pitch and early reflections vary again at playback. */
 export const lengths = {
   light: .49, heavy: .95, cannon: .66, blast: 1.65, impact: .38, dirt: .2,
   select: .094, group: .15, command: .21, attack: .23, hold: .18, board: .24,
-  ramp: .54, raise: .46, latch: .32, boot: .21, tread: .24, motor: 2,
+  pass: .138, gear: .164, ramp: .54, raise: .46, latch: .32, boot: .21, tread: .24, motor: 2,
 } as const;
 export type Cue = keyof typeof lengths;
 export type Radio = 'select' | 'group' | 'command' | 'attack' | 'hold' | 'board';
@@ -38,6 +38,16 @@ export function synthCue(cue: Cue, rate: number, variant = 0) {
       const tone = (f: number, age: number) => age < 0 ? 0 : Math.min(1,age*480)*Math.exp(-age*48)*Math.sin(tau*f*age);
       const click = Math.exp(-t*255) + .57*Math.exp(-Math.abs(t-lengths[cue]+.031)*220);
       v = .27*(tone(a,t) + tone(b,s)) + band*(.78*click + .092*Math.exp(-t*18));
+    } else if (cue === 'pass') {
+      // Short pressure snap with a descending, noisy tail as it passes.
+      const sweep = 2140*t - 5500*t*t;
+      const snap = Math.exp(-Math.abs(t-.026)*300);
+      v = (w*.74 + mid)*snap + (.71*band + .19*mid + .067*Math.sin(tau*sweep)) *
+        Math.exp(-Math.abs(t-.043)*37);
+    } else if (cue === 'gear') {
+      const knock = Math.exp(-Math.abs(t-.019)*185) + .55*Math.exp(-Math.abs(t-.068)*123);
+      v = (.5*band + .26*Math.sin(tau*1360*t) + .16*Math.sin(tau*2123*t)) * knock +
+        .37*mid*Math.exp(-Math.abs(t-.051)*29);
     } else if (cue === 'motor') {
       const cycle = 34*t + .038*Math.sin(tau*2.5*t);
       const diesel = Math.sin(tau*cycle) + .52*Math.sin(2*tau*cycle) + .36*Math.sin(4*tau*cycle);

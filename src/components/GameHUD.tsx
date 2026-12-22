@@ -17,6 +17,8 @@ interface Props {
   onFocus: (pos: Position) => void;
   following: boolean;
   onFollow: () => void;
+  inspecting: boolean;
+  onInspect: () => void;
   onSpawn: (type: UnitType) => void;
   onStance: (s: Stance) => void;
   onHold: () => void;
@@ -36,6 +38,7 @@ const layers: [keyof DebugFlags, string][] = [
 ];
 const shortcuts = [
   ['WASD · Q / E · Wheel', 'Pan, rotate, zoom'], ['Home · Z', 'Focus troops, follow selection'],
+  ['V · Q / E', 'Inspect unit, orbit · V again to return'],
   ['[ / ]', 'Lower or raise camera angle'],
   ['Click / drag · Shift', 'Select, add or remove'], ['Ctrl+A · Esc', 'All forces, clear'],
   ['Right click / drag', 'Move, attack, occupy or face'], ['Shift / Ctrl + RMB', 'Queue or attack-move'],
@@ -91,7 +94,7 @@ function Objectives({ state, onFocus }: { state: GameState; onFocus: Props['onFo
   </section>;
 }
 
-const GameHUD: React.FC<Props> = ({ gameState: state, onChange, onFocus, following, onFollow, onSpawn, onStance, onHold, onTogglePause, onExit, onDig, onUnload, onFormation, onToggleDebug, onSetTimeScale }) => {
+const GameHUD: React.FC<Props> = ({ gameState: state, onChange, onFocus, following, onFollow, inspecting, onInspect, onSpawn, onStance, onHold, onTogglePause, onExit, onDig, onUnload, onFormation, onToggleDebug, onSetTimeScale }) => {
   const [help, setHelp] = useState(false);
   const [abort, setAbort] = useState(false);
   const muted = useMuted();
@@ -159,7 +162,7 @@ const GameHUD: React.FC<Props> = ({ gameState: state, onChange, onFocus, followi
       <button className={control} onClick={() => setAbort(false)}>Stay</button>
       <button className={`${control} text-[#ffae99]`} onClick={onExit}>Abort mission</button>
     </div>}
-    <SelectedForcePanel state={state} following={following} onFollow={onFollow} onChange={onChange} onFocus={onFocus} onSpawn={onSpawn}
+    <SelectedForcePanel state={state} following={following} onFollow={onFollow} inspecting={inspecting} onInspect={onInspect} onChange={onChange} onFocus={onFocus} onSpawn={onSpawn}
       onStance={onStance} onHold={onHold} onDig={onDig} onUnload={onUnload} onFormation={onFormation} />
   </div>;
 };

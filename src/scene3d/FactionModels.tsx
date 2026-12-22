@@ -163,6 +163,7 @@ function ImportedInfantry({ faction, unit, scale = 1 }: { faction: FactionId; un
   const model = useMemo(() => clone(template), [template]);
   const poseRef = useRef<THREE.Group>(null);
   const incline = useMemo(() => rampPose(model), [model]);
+  const braced = useRef(0);
   // The rifle in the right hand, as the baked arms hold it.
   const mount = useMemo(() => {
     const wrist = model.getObjectByName(san(SOLDIER_RIGS.aster.right[2]));
@@ -269,9 +270,11 @@ function ImportedInfantry({ faction, unit, scale = 1 }: { faction: FactionId; un
     if (pose) {
       const k = Math.min(1, step * 6), proneNow = want === a.prone;
       pose.position.lerp(proneNow ? a.offset : ZERO, k);
-      if (unit?.transfer) {
+      const lean = unit?.transfer?.threat && moving ? 1 : 0;
+      braced.current += (lean - braced.current) * (1 - Math.exp(-step * 15));
+      if (unit?.alive && (unit.transfer || braced.current > .01)) {
         const recoil = Math.max(0, 1 - (now - a.hitAt) / .24);
-        incline.apply(drawPose(unit).lift ?? unit.transfer.lift, unit.transfer.direction === 'in', recoil, scale);
+        incline.apply(drawPose(unit).lift ?? unit.transfer?.lift ?? 0, unit.transfer?.direction === 'in', recoil, scale, braced.current);
       }
     }
     // Each shot kicks the rifle back and up in the hands for a moment.
@@ -339,26 +342,39 @@ function ImportedTank({ faction, unit, aimAt, wrecked }: { faction: FactionId; u
   </group>;
 }
 
+const signalLamps = new THREE.MeshBasicMaterial({vertexColors:true, toneMapped:false});
+
 /** Original faction-specific APC geometry: high western cabin vs low eastern boat hull. Wheels roll with speed; the weapon station tracks targets. */
 function Carrier({ faction, unit, aimAt, scale = .6, wrecked }: { faction: FactionId; unit?: Unit; aimAt?: AimResolver; scale?: number; wrecked?: boolean }) {
   const f = FACTIONS[faction], eastern = faction === 'vostran';
   const hull = useMemo(() => {
     const shape = new THREE.Shape();
-    shape.moveTo(-0.36, 0.10); shape.lineTo(0.27, 0.10); shape.lineTo(0.39, 0.18);
-    shape.lineTo(0.26, eastern ? 0.25 : 0.32); shape.lineTo(-0.28, eastern ? 0.25 : 0.32);
-    shape.lineTo(-0.36, 0.18); shape.closePath();
+    shape.moveTo(-0.15, 0.10); shape.lineTo(0.27, 0.10); shape.lineTo(0.39, 0.18);
+    shape.lineTo(0.26, eastern ? 0.25 : 0.32);
+    shape.lineTo(-0.15, eastern ? 0.25 : 0.32); shape.closePath();
     const g = new THREE.ExtrudeGeometry(shape, { depth: 0.31, bevelEnabled: false });
     g.translate(0, 0, -0.155); g.computeVertexNormals(); return g;
   }, [eastern]);
   useEffect(() => () => hull.dispose(), [hull]);
   const ramp = useRef<THREE.Mesh>(null);
+  const hydraulics = useRef<THREE.Group>(null), rods = useRef<THREE.Mesh>(null);
+  const lights = useRef<THREE.Mesh>(null);
   const wheels = useRef<(THREE.Mesh | null)[]>([]), station = useRef<THREE.Group>(null);
   const state = useRef({ roll: 0, yaw: 0 });
   useFrame((_, dt) => {
     if (wrecked || !unit) return;
     const s = state.current, step = animStep(dt);
     // Wheel radius .087 model units; unit speed px/s -> cells/s -> model units/s.
-    if (ramp.current) ramp.current.rotation.z = drawPose(unit).rampAngle ?? unit.ramp?.angle ?? 0;
+    const opening = drawPose(unit).rampAngle ?? unit.ramp?.angle ?? 0;
+    if (ramp.current) ramp.current.rotation.z = opening;
+    if (lights.current) lights.current.visible = !!unit.ramp;
+    if (hydraulics.current && rods.current) {
+      // The cylinder pivots at the jamb and its rod is pinned to the leaf.
+      const dx = .372 - HATCH/.6 - .045*Math.sin(opening);
+      const dy = SILL/.6 - .244 + .045*Math.cos(opening);
+      hydraulics.current.rotation.z = Math.atan2(-dx,dy);
+      rods.current.position.y = Math.hypot(dx,dy);
+    }
     const forward = (unit.vel.x * Math.cos(unit.facing) + unit.vel.y * Math.sin(unit.facing)) / CELL_SIZE / scale;
     s.roll -= forward * step / .087;
     for (const w of wheels.current) if (w) w.rotation.z = s.roll;
@@ -375,6 +391,11 @@ function Carrier({ faction, unit, aimAt, scale = .6, wrecked }: { faction: Facti
         geometry={bodyGeometry(faction, 'hub')} material={bodyMaterial} dispose={null} castShadow receiveShadow
         ref={el => { wheels.current[i * 2 + (side + 1) / 2] = el; }} />))}
     <CarrierDetails faction={faction} />
+    <group ref={hydraulics} position={[-.372,.244,0]} dispose={null}>
+      <mesh geometry={bodyGeometry(faction,'ramSleeves')} material={bodyMaterial} castShadow receiveShadow />
+      <mesh ref={rods} position-y={.096} geometry={bodyGeometry(faction,'ramRods')} material={bodyMaterial} castShadow receiveShadow />
+    </group>
+    <mesh ref={lights} visible={false} geometry={bodyGeometry(faction,'rampLamps')} material={signalLamps} dispose={null} />
     <mesh name="rear-ramp" ref={ramp} geometry={bodyGeometry(faction, 'ramp')} material={bodyMaterial}
       position={[-HATCH / .6, SILL / .6, 0]} castShadow receiveShadow dispose={null} />
     <group ref={station} position={[cx, 0, 0]}><group position={[-cx, 0, 0]}><CarrierTurretDetails faction={faction} /></group></group>

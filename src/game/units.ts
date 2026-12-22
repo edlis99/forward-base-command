@@ -110,7 +110,7 @@ export function clearUnitOrders(unit: Unit) {
   unit.finalDest = null;
   unit.attackTarget = null;
   unit.boardTarget = null;
-  if (unit.alive && !unit.insideOf && unit.transfer?.direction === 'out' && unit.transfer.lift > 0) {
+  if (unit.alive && !unit.insideOf && unit.transfer && unit.transfer.lift > 0) {
     unit.transfer.finishAtFoot = true;
   } else unit.transfer = undefined;
   unit.digOnArrive = false;
@@ -872,6 +872,18 @@ export function updateCombat(unit: Unit, dt: number, state: GameState): { killMs
     timer: flight, life: flight,
     hit: isHit, crit: isCrit, team: unit.team, shooter: unit.type, targetType: target.type, targetLift: target.transfer?.lift,
   });
+  // The squad can react to the origin of a shot (even a miss), never to
+  // a hidden enemy's subsequent movements or to a shot blocked by armour.
+  const unloading = target.ramp?.direction === 'out' ? target.id :
+    target.transfer?.direction === 'out' ? target.transfer.carrier : undefined;
+  if (unloading) {
+    for (const ally of state.units) {
+      const transfer = ally.transfer;
+      if (transfer?.carrier !== unloading || transfer.direction !== 'out' || transfer.finishAtFoot ||
+          state.time >= transfer.steps[2].at) continue;
+      transfer.threat = { type: unit.type, pos: { ...unit.pos } };
+    }
+  }
   unit.attackTimer = unit.attackCooldown;
   unit.lastFireTime = state.time;
   if (unit.ammo <= 0) unit.reloadTimer = UNIT_STATS[unit.type].reloadTime;

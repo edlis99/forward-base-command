@@ -25,12 +25,12 @@ export function rampPose(model: THREE.Object3D) {
       model.position.y = restY;
       active = false;
     },
-    apply(lift: number, boarding: boolean, hit: number, scale: number) {
-      if (!chest?.parent || !(lift > 0) || scale <= 0) return;
+    apply(lift: number, boarding: boolean, hit: number, scale: number, braced = 0) {
+      if (!chest?.parent || !(lift > 0 || braced > 0) || scale <= 0) return;
       for (const {b,original} of bones) original.copy(b.quaternion);
       active = true;
-      const weight = Math.min(1, lift / .018);
-      const duck = Math.min(1, lift / SILL * 1.6);
+      const weight = Math.max(braced, Math.min(1, lift / .018));
+      const duck = Math.max(.48 * braced, Math.min(1, lift / SILL * 1.6));
       const sink = .012 * duck;
       model.position.y = restY - sink / scale;
       model.updateWorldMatrix(true,true);
@@ -40,7 +40,7 @@ export function rampPose(model: THREE.Object3D) {
       chest.parent.getWorldQuaternion(parent).invert();
       local.copy(right).applyQuaternion(parent);
       chest.quaternion.premultiply(turn.setFromAxisAngle(local, -.52 * duck + .38 * hit));
-      const slope = (boarding ? 1 : -1) * SILL / DEPTH;
+      const slope = (boarding ? 1 : -1) * SILL / DEPTH * Math.min(1, lift / .018);
       for (const {hip, knee, foot} of legs) {
         if (!hip || !knee || !foot) continue;
         target.setFromMatrixPosition(foot.matrixWorld);

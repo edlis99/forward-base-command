@@ -1,6 +1,6 @@
 import React from 'react';
 import { loadOrUnloadSelected } from '../game/engine';
-import { Crosshair, Video, Footprints, Shield, Truck, Users, Minus, Plus, LocateFixed, ChevronRight } from 'lucide-react';
+import { Crosshair, Video, Camera, Footprints, Shield, Truck, Users, Minus, Plus, LocateFixed, ChevronRight } from 'lucide-react';
 import { GameState, Unit, UnitType, Stance, FormationType, Position } from '../game/types';
 import { forcePanelHeight } from './forceLayout';
 import { UNIT_STATS } from '../game/constants';
@@ -22,6 +22,8 @@ interface Props {
   onFocus: (pos: Position) => void;
   following: boolean;
   onFollow: () => void;
+  inspecting: boolean;
+  onInspect: () => void;
   onSpawn: (type: UnitType) => void;
   onStance: (s: Stance) => void;
   onHold: () => void;
@@ -29,7 +31,7 @@ interface Props {
   onUnload: () => void;
   onFormation: (f: FormationType | null) => void;
 }
-export function SelectedForcePanel({ state, onChange, onFocus, following, onFollow, onSpawn, onStance, onHold, onDig, onUnload, onFormation }: Props) {
+export function SelectedForcePanel({ state, onChange, onFocus, following, onFollow, inspecting, onInspect, onSpawn, onStance, onHold, onDig, onUnload, onFormation }: Props) {
   const selected = selectedUnits(state), roster = selectionRoster(state);
   const pool = state.reinforcementBudget + (state.mission.rewardKills ? state.rewardCP : 0);
   const mutate = (fn: () => void) => { fn(); onChange(); };
@@ -70,6 +72,10 @@ export function SelectedForcePanel({ state, onChange, onFocus, following, onFoll
         <button className={`${button} flex gap-1.5 items-center aria-pressed:bg-[#4b3b22] aria-pressed:text-[#ffda98] aria-pressed:border-[#f1c47b]`}
           aria-label="Follow selection" title="Follow selection (Z) · pan to release" onClick={onFollow} aria-pressed={following} disabled={!selected.length}>
           <Video size={14} /><span className="hidden sm:inline">{following ? 'Following' : 'Follow'} [Z]</span>
+        </button>
+        <button className={`${button} flex gap-1.5 items-center aria-pressed:bg-[#4b3b22] aria-pressed:text-[#ffda98] aria-pressed:border-[#f1c47b]`}
+          aria-label="Inspect unit" title="Inspect unit (V) · Q/E to orbit · V or Esc to return" onClick={onInspect} aria-pressed={inspecting} disabled={!selected.length}>
+          <Camera size={14} /><span className="hidden sm:inline">{inspecting ? 'Return' : 'Inspect'} [V]</span>
         </button>
         <button className={button} onClick={() => select([])} title="Clear selection (Esc)">Clear</button>
       </> : <>
@@ -118,7 +124,7 @@ export function SelectedForcePanel({ state, onChange, onFocus, following, onFoll
                 : <span className="text-[#9eafa3]">{String(index + 1).padStart(2, '0')}</span>}</div>
             <div className="mt-1 text-[#e2f0e7] truncate" title={factionFor(state, u.team).units[u.type]}>{factionFor(state, u.team).units[u.type]}</div>
             <div className="h-[3px] bg-[#0c1712] my-1"><div className={u.health / u.maxHealth > .4 ? 'bg-[#a3cb8f] h-full' : 'bg-[#e49668] h-full'} style={{ width: `${u.health / u.maxHealth * 100}%` }} /></div>
-            <div className={`flex items-center gap-1 text-[10px] truncate ${covered === 'covered' ? 'text-[#b7e8a2]' : covered === 'moving' || u.waiting ? 'text-[#edce8c]' : 'text-[#9eafa3]'}`}>
+            <div className={`flex items-center gap-1 text-[10px] truncate ${covered === 'covered' ? 'text-[#b7e8a2]' : covered === 'moving' || u.transfer?.threat || u.waiting ? 'text-[#edce8c]' : 'text-[#9eafa3]'}`}>
               {covered !== 'none' && <Shield size={10} className="shrink-0" />}{status}
             </div>
           </button>;

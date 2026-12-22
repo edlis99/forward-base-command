@@ -104,6 +104,12 @@ See [game direction](game-direction.md) for the agreed Broken Arrow presentation
 - High/Standard graphics controls pixel density and shadow resolution. Shadows concentrate on the camera view for sharper local detail.
 - Initial camera focuses the deployed force. **Home** focuses selected troops, or the remaining army if nothing is selected.
 
+## Watching an APC transfer
+
+Select the APC and nearby infantry, then press **U** to board. With only the loaded APC selected, press **U** to unload. **V** opens a close view over the rear corner. Use **Q/E** to orbit, the wheel to zoom, and **V** or **Esc** to return. **Z** follows the whole selection instead.
+
+To check a cancelled climb, select a single boarding soldier and give a move order while he is on the incline. He backs down before moving off. Passengers stay protected until they cross the sill. Shots directed at the unloading group prompt a run towards a free spot screened by the hull when one is reachable. The protection depends on the angle of fire and ends as soon as the vehicle moves clear.
+
 ## Run and check this branch
 
 ```sh

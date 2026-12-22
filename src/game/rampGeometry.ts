@@ -5,10 +5,12 @@ import type { GameState, Unit } from './types';
 // Cells. The ramp pivots at the rear of a hull facing local +X.
 export const HATCH = .218, SILL = .062, DEPTH = .108;
 
+type HullEndpoint = Pick<Unit, 'type' | 'pos' | 'transfer'>;
+
 // The hull occupies a small part of a terrain cell. Test the actual segment,
 // transformed into the vehicle's frame, against its sides, ends and roof.
 // Both factions have the same collision volumes.
-function crossesHull(vehicle: Unit, from: Unit, to: Unit) {
+export function crossesHull(vehicle: Unit, from: HullEndpoint, to: HullEndpoint) {
   const x = (to.pos.x - vehicle.pos.x) / CELL_SIZE;
   const z = (to.pos.y - vehicle.pos.y) / CELL_SIZE;
   const dx = (from.pos.x - to.pos.x) / CELL_SIZE;

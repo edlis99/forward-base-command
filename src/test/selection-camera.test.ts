@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { CELL_SIZE } from '../game/constants';
 import { createInputState } from '../game/engine';
 import { createUnit } from '../game/units';
-import { approachFormation, followBounds } from '../scene3d/selectionCamera';
+import { approachFormation, followBounds, inspectedUnit, inspectionFrame, toggleInspection } from '../scene3d/selectionCamera';
 
 function setup() {
   const input = createInputState();
@@ -45,5 +45,59 @@ describe('selection camera', () => {
       approachFormation(centre, { x: 333, z: 10 }, 8, 1 / fps);
       expect(centre).toEqual({ x: 333, z: 10 });
     }
+  });
+});
+
+describe('inspection camera', () => {
+  it('prefers the open ramp without altering the squad or orders', () => {
+    const {input, units} = setup();
+    const carrier = createUnit('apc','player', 4*CELL_SIZE, 8*CELL_SIZE);
+    carrier.selected = true;
+    carrier.facing = Math.PI/2;
+    carrier.ramp = {direction:'out', angle:1, opened:0, last:1, close:2};
+    units.push(carrier);
+    const before = JSON.stringify(units);
+    toggleInspection(input,units);
+    expect(input.followSelection).toBe(false);
+    expect(inspectedUnit(input,units)).toBe(carrier);
+    const frame = inspectionFrame(carrier,-.85);
+    expect(frame.x).toBeCloseTo(4);
+    expect(frame.z).toBeLessThan(8);
+    expect(Math.cos(frame.yaw)).toBeLessThan(0);
+    input.keys.add('e');
+    expect(inspectedUnit(input,units)).toBe(carrier);
+    expect(inspectionFrame(carrier,-.65).yaw - frame.yaw).toBeCloseTo(.2);
+    toggleInspection(input,units);
+    expect(inspectedUnit(input,units)).toBeNull();
+    expect(JSON.stringify(units)).toBe(before);
+  });
+
+  it('never locks onto a hidden passenger, an enemy, or a casualty', () => {
+    const {input, units} = setup();
+    units[0].alive = false;
+    units[1].insideOf = 'hidden';
+    toggleInspection(input, units);
+    expect(input.inspectionId).toBeUndefined();
+    units[1].insideOf = null;
+    toggleInspection(input, units);
+    expect(inspectedUnit(input,units)).toBe(units[1]);
+    units[1].alive = false;
+    expect(inspectedUnit(input,units)).toBeNull();
+    expect(input.inspectionId).toBeUndefined();
+  });
+
+  it('lets manual pan, the minimap and a selection change take over', () => {
+    const {input, units} = setup();
+    toggleInspection(input, units);
+    input.keys.add('w');
+    expect(inspectedUnit(input,units)).toBeNull();
+    input.keys.clear();
+    toggleInspection(input,units);
+    input.cameraFocus = { x: 80, y: 120 };
+    expect(inspectedUnit(input,units)).toBeNull();
+    toggleInspection(input,units);
+    expect(input.cameraFocus).toBeUndefined();
+    units[0].selected = false;
+    expect(inspectedUnit(input,units)).toBeNull();
   });
 });

@@ -90,6 +90,11 @@ describe('soldier gait and rifle hold', () => {
       const leg = body.getObjectByName('mixamorigLeftLeg')!;
       const original = [chest.quaternion.clone(), leg.quaternion.clone()];
       const pose = rampPose(model);
+      pose.apply(0,false,0,1,1);
+      expect(chest.quaternion.angleTo(original[0])).toBeGreaterThan(.1);
+      pose.restore();
+      expect(chest.quaternion.equals(original[0])).toBe(true);
+      expect(leg.quaternion.equals(original[1])).toBe(true);
       for (const boarding of [true,false]) {
         pose.apply(.043,boarding,0,1);
         expect(model.position.y).toBeLessThan(0);

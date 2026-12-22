@@ -33,7 +33,7 @@ const orders: Record<CommandMarkerType,Radio> = {
 const weapons = new Set<Cue>(['light','heavy','cannon','blast']);
 const levels: Partial<Record<Cue,number>> = {
   light: .35, heavy: .68, cannon: .47, blast: .8, impact: .22, dirt: .15,
-  ramp: .32, raise: .33, latch: .39, boot: .23, tread: .25,
+  pass: .23, gear: .115, ramp: .32, raise: .33, latch: .39, boot: .23, tread: .25,
 };
 
 /** Radio goes straight to the limiter. Pausing silences the entire world,
@@ -67,7 +67,7 @@ export function createBattleAudio(ctx: AudioContext) {
   const town = room(true), field = room(false);
   const bank = new Map<Cue,AudioBuffer[]>();
   for (const key of Object.keys(lengths) as Cue[]) {
-    const n = weapons.has(key) ? 3 : 1;
+    const n = weapons.has(key) || key === 'pass' || key === 'tread' || key === 'boot' ? 3 : 1;
     bank.set(key, Array.from({length:n}, (_,i) => buffer(synthCue(key, ctx.sampleRate, i))));
   }
 
@@ -131,7 +131,7 @@ export function createBattleAudio(ctx: AudioContext) {
       if (!audible || paused) return;
       const {gain, delay, pan, cutoff} = mix(pos);
       const firing = weapons.has(cue);
-      const nearby = cue === 'boot' || cue === 'tread' || cue === 'latch' || cue === 'ramp' || cue === 'raise';
+      const nearby = cue === 'pass' || cue === 'gear' || cue === 'boot' || cue === 'tread' || cue === 'latch' || cue === 'ramp' || cue === 'raise';
       const level = gain * (nearby ? 1/(1+(height/6)**2) : 1);
       if (level < .027) return;
       const src = ctx.createBufferSource(), amp = ctx.createGain(), filter = ctx.createBiquadFilter(), side = ctx.createStereoPanner();
@@ -167,6 +167,7 @@ export function createBattleAudio(ctx: AudioContext) {
           gait.x = u.pos.x; gait.y = u.pos.y;
           if (gait.remaining > 0 && gait.metal === metal) continue;
           gait.remaining = metal ? .038 : Math.min(.13, .052 + .003*Math.hypot(u.vel.x,u.vel.y));
+          if (metal !== gait.metal) play(u.pos, 'gear', .024);
           gait.metal = metal;
           steps.set(u, gait);
           play(u.pos, metal ? 'tread' : 'boot'); footsteps++;
@@ -202,8 +203,14 @@ export function createBattleAudio(ctx: AudioContext) {
       if (allowance < 1 || mix(p.from).gain < .028) continue;
       allowance--;
       play(p.from, p.shooter === 'infantry' ? 'light' : p.shooter === 'tank' ? 'heavy' : 'cannon');
+      // A tracer covers its visible path in 70% of its lifetime.
+      const arrival = Math.max(0, p.timer - .3 * (p.life ?? .2)) / (state.timeScale || 1);
       if (allowance > 3 && (p.shooter === 'tank' || p.hit && p.targetType !== 'infantry')) {
-        play(p.to, p.hit && p.targetType !== 'infantry' ? 'impact' : 'dirt', Math.max(0,p.timer) / (state.timeScale || 1));
+        play(p.to, p.hit && p.targetType !== 'infantry' ? 'impact' : 'dirt', arrival);
+      } else if (allowance > 2 && height < 5 && p.targetType === 'infantry' &&
+          p.team === 'enemy' && Math.hypot(p.to.x/CELL_SIZE-focus.x,p.to.y/CELL_SIZE-focus.z) < 1.5) {
+        play(p.to, 'pass', Math.max(0, arrival - .026));
+        play(p.to, p.hit ? 'gear' : 'dirt', arrival);
       }
     }
   }

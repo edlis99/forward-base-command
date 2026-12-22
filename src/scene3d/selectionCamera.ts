@@ -37,3 +37,42 @@ export function approachFormation(target: {x: number; z: number}, bounds: {x: nu
   target.x += dx * blend;
   target.z += dz * blend;
 }
+
+/** Inspection is a local view preference. It never selects a unit, issues a
+ * command, or changes the visibility of an enemy. */
+export function toggleInspection(input: InputState, units: Unit[]) {
+  if (input.inspectionId) {
+    delete input.inspectionId;
+    return;
+  }
+  const eligible = units.filter(u => u.selected && controllable(u));
+  const subject = eligible.find(u => u.ramp) ?? eligible.find(u => u.type === 'apc' && u.passengers.length) ??
+    eligible.find(u => u.type === 'apc') ?? eligible[0];
+  if (!subject) return;
+  delete input.cameraFocus;
+  input.followSelection = false;
+  input.inspectionId = subject.id;
+}
+
+export function inspectedUnit(input: InputState, units: Unit[]) {
+  if (!input.inspectionId) return null;
+  const unit = units.find(u => u.id === input.inspectionId);
+  if (!input.cameraFocus && !input.followSelection && !input.isPanning && !panKeys.some(k => input.keys.has(k)) &&
+      unit?.selected && controllable(unit)) return unit;
+  delete input.inspectionId;
+  return null;
+}
+
+export function inspectionFrame(unit: Unit, orbit: number) {
+  const pose = drawPose(unit);
+  const rear = unit.type === 'apc' ? .14 : 0;
+  // Look back along the boarding lane from the rear quarter. The offset
+  // rotates with the chassis, while orbit stays under the player's control.
+  return {
+    x: pose.x / CELL_SIZE - Math.cos(pose.facing) * rear,
+    z: pose.y / CELL_SIZE - Math.sin(pose.facing) * rear,
+    yaw: orbit - (unit.type === 'infantry' ? 0 : pose.facing),
+    height: unit.type === 'helicopter' ? 1.2 : unit.type === 'infantry' ? .056 + (pose.lift ?? unit.transfer?.lift ?? 0) : .084,
+    distance: unit.type === 'infantry' ? .72 : unit.type === 'helicopter' ? 2.45 : 1.32,
+  };
+}

@@ -10,6 +10,7 @@ import { selectUnits, controllable } from '../game/selection';
 import { takeCoverForSelected } from '../game/cover';
 import Scene3D from '../scene3d/Scene3D';
 import { forcePanelHeight } from './forceLayout';
+import { toggleInspection } from '../scene3d/selectionCamera';
 import { toggleMute } from '../scene3d/audioPreference';
 import GameHUD from './GameHUD';
 import MissionSelect from './MissionSelect';
@@ -53,8 +54,15 @@ const GameUI: React.FC = () => {
     if (!battle) return;
     const input = battle.inputRef.current;
     const hasSelection = battle.gameStateRef.current.units.some(u => u.selected && controllable(u));
+    delete input.inspectionId;
     input.followSelection = !!hasSelection && !input.followSelection;
     if (input.followSelection) delete input.cameraFocus;
+    triggerHudUpdate();
+  }, [battle, triggerHudUpdate]);
+
+  const inspect = useCallback(() => {
+    if (!battle) return;
+    toggleInspection(battle.inputRef.current, battle.gameStateRef.current.units);
     triggerHudUpdate();
   }, [battle, triggerHudUpdate]);
 
@@ -138,6 +146,8 @@ const GameUI: React.FC = () => {
         e.preventDefault(); selectUnits(state, state.units.filter(controllable).map(u => u.id)); triggerHudUpdate(); return;
       }
       inputRef.current.keys.add(k);
+      if (k === 'v' && !e.ctrlKey && !e.metaKey && !e.altKey) inspect();
+      if (k === 'escape' && inputRef.current.inspectionId) { inspect(); return; }
       if (k === 'z' && !e.ctrlKey && !e.metaKey && !e.altKey) toggleFollow();
       if (k === 'm' && !e.ctrlKey && !e.metaKey && !e.altKey) toggleMute();
       if (k === 'c') { takeCoverForSelected(state); triggerHudUpdate(); }
@@ -197,7 +207,7 @@ const GameUI: React.FC = () => {
     window.addEventListener('keyup', onUp);
     window.addEventListener('blur', onBlur);
     return () => { window.removeEventListener('keydown', onDown); window.removeEventListener('keyup', onUp); window.removeEventListener('blur', onBlur); };
-  }, [phase, battle, triggerHudUpdate, toggleFollow]);
+  }, [phase, battle, triggerHudUpdate, toggleFollow, inspect]);
 
   if (phase === 'briefing' || !mission) {
     return (
@@ -233,6 +243,8 @@ const GameUI: React.FC = () => {
         onChange={triggerHudUpdate}
         following={!!inputRef.current.followSelection}
         onFollow={toggleFollow}
+        inspecting={!!inputRef.current.inspectionId}
+        onInspect={inspect}
         onFocus={pos => { inputRef.current.cameraFocus = pos; }}
         onSpawn={type => { spawnReinforcement(type, state); triggerHudUpdate(); }}
         onStance={stance => { setStanceForSelected(state, stance); triggerHudUpdate(); }}

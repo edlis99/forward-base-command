@@ -94,6 +94,22 @@ describe('battle feedback', () => {
     expect(d.fill('fire',out,eye)).toBe(0);
   });
 
+  it('kicks up grit on a gravel run-out but never on the steel incline', () => {
+    const d = new FxDirector(() => 0);
+    const u = createUnit('infantry','player',4,8);
+    u.transfer = { direction:'out', carrier:'vehicle', lift:.04, steps:[] };
+    const state = mock({units:[u], terrain:[[{type:'gravel'}]] as GameState['terrain']});
+    const step = () => { u.pos.x += 3; d.sync(state,.05); };
+    step(); step();
+    expect(d.pool.count).toBe(0);
+    u.transfer.lift = 0;
+    step(); step();
+    expect(d.pool.count).toBe(1);
+    state.terrain[0][0].bridge = { a:[0,0], b:[1,0], width:1, paved:true, tin:0, tout:1 };
+    step();
+    expect(d.pool.count).toBe(1);
+  });
+
   it('raises dust only after actual movement on dry ground in sight', () => {
     const d = new FxDirector(() => 0);
     const u = createUnit('tank','enemy',.11 * CELL_SIZE,.3 * CELL_SIZE);

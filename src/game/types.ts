@@ -366,6 +366,7 @@ export interface InputState {
   keys: Set<string>;
   cameraFocus?: Position;
   followSelection?: boolean;
+  inspectionId?: string;
   mousePos: Position; mouseWorldPos: Position;
   isDragging: boolean; isPanning: boolean;
   dragStart: Position | null;
