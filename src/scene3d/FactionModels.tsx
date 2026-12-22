@@ -1,6 +1,7 @@
 import { infantryPose, lowStances } from './infantryPose';
 import { firingPose, muzzleSamples, ramp, reloadProgress } from './infantryAction';
 import { rampPose } from './rampPose';
+import { personalKitIndex, styles } from './personalKit';
 import { dressInfantry } from './fieldKit';
 import { HATCH, SILL } from '../game/rampGeometry';
 import { MODEL_SIZE } from './worldScale';
@@ -64,13 +65,13 @@ function Rifle({ eastern = false }: { eastern?: boolean }) {
 
 const templates = new WeakMap<THREE.Object3D, Map<string, THREE.Group>>();
 /** Share immutable geometry/materials within a faction; skeletons remain per soldier. */
-function templateFor(scene: THREE.Group, faction: FactionId, type: 'infantry' | 'tank', animations: THREE.AnimationClip[]) {
+function templateFor(scene: THREE.Group, faction: FactionId, type: 'infantry' | 'tank', animations: THREE.AnimationClip[], heads?: THREE.Group) {
   let variants = templates.get(scene);
   if (!variants) { variants = new Map(); templates.set(scene, variants); }
-  const key = `${faction}/${type}`;
+  const key = `${faction}/${type}/${heads?.uuid ?? ""}`;
   if (variants.has(key)) return variants.get(key)!;
   const source = clone(scene) as THREE.Group;
-  if (type === 'infantry') dressInfantry(source, faction);
+  if (type === 'infantry' && heads) dressInfantry(source, faction, heads);
   source.traverse(object => {
     if (!(object instanceof THREE.Mesh)) return;
     object.castShadow = true; object.receiveShadow = true;
@@ -139,10 +140,17 @@ const san = THREE.PropertyBinding.sanitizeNodeName;
 function ImportedInfantry({ faction, unit, scale = 1 }: { faction: FactionId; unit?: Unit; scale?: number }) {
   const loaded = useGLTF(FACTION_MODEL_PATHS[faction].infantry);
   const source = useGLTF(ANIMATION_SOURCE);
+  const heads = useGLTF(asset('field-heads')).scene;
+  const look = personalKitIndex(unit?.id);
+  const height = styles[look].height;
   const raw = useMemo(() => infantryClips(loaded, source), [loaded, source]);
-  const template = useMemo(() => templateFor(loaded.scene, faction, 'infantry', raw), [loaded, faction, raw]);
+  const template = useMemo(() => templateFor(loaded.scene, faction, 'infantry', raw, heads), [loaded, faction, raw, heads]);
   const { clips, grip } = useMemo(() => bakeRifleHold(template, raw, SOLDIER_RIGS.aster), [template, raw]);
-  const model = useMemo(() => clone(template), [template]);
+  const model = useMemo(() => {
+    const instance = clone(template);
+    if (look) dressInfantry(instance, faction, heads, look, loaded.scene);
+    return instance;
+  }, [template, faction, heads, look, loaded]);
   const poseRef = useRef<THREE.Group>(null);
   const incline = useMemo(() => rampPose(model), [model]);
   const braced = useRef(0);
@@ -208,7 +216,7 @@ function ImportedInfantry({ faction, unit, scale = 1 }: { faction: FactionId; un
     // Ground speed in model units per second (the unit group scales the 0.27-tall model by `scale`).
     const speed = unit?.alive && (unit.targetPos || unit.transfer) && !unit.waiting && !unit.engaging && !unit.prone
       ? Math.hypot(unit.vel.x, unit.vel.y) : 0;
-    const v = speed / CELL_SIZE / Math.max(.01, scale);
+    const v = speed / CELL_SIZE / Math.max(.01, scale * height);
     const moving = speed > 1;
     // Direction of travel relative to where the soldier faces (he keeps facing a target while moving).
     const rel = unit && moving ? angleDelta(Math.atan2(unit.vel.y, unit.vel.x) - drawPose(unit).facing) : 0;
@@ -279,7 +287,7 @@ function ImportedInfantry({ faction, unit, scale = 1 }: { faction: FactionId; un
       braced.current += (lean - braced.current) * (1 - Math.exp(-step * 15));
       if (unit?.alive && (unit.transfer || braced.current > .01)) {
         const recoil = Math.max(0, 1 - (now - a.hitAt) / .24);
-        incline.apply(drawPose(unit).lift ?? unit.transfer?.lift ?? 0, unit.transfer?.direction === 'in', recoil, scale, braced.current);
+        incline.apply(drawPose(unit).lift ?? unit.transfer?.lift ?? 0, unit.transfer?.direction === 'in', recoil, scale * height, braced.current);
       }
       const braking = !moving && !dead && stance==='stand' && now-a.stopAt < .4
         ? Math.sin(Math.PI * ramp(0,.40,now-a.stopAt)) : 0;
@@ -300,7 +308,7 @@ function ImportedInfantry({ faction, unit, scale = 1 }: { faction: FactionId; un
     }
   }, -.2);
   return <group name={`faction-model-${faction}-infantry`} userData={{ faction, unitType: 'infantry', imported: true }} dispose={null}>
-    <group ref={poseRef}><primitive object={model} /></group>
+    <group ref={poseRef} scale={height}><primitive object={model} /></group>
     {mount && createPortal(<FactionWeapon faction={faction} />, mount)}
   </group>;
 }

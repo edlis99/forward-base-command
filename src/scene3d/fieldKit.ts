@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { headgear, styles } from './personalKit';
 import type { FactionId } from '../game/factions';
 
 type Triple = [number, number, number];
@@ -35,14 +36,48 @@ function fabric(west: boolean) {
   return t;
 }
 
+// A single cloth map and shader per faction. All kit variants keep the
+// same animation rig, so they can share the rifle clips and grip solution.
+const materials = new Map<FactionId, THREE.MeshStandardMaterial>();
+const uniforms = new WeakMap<THREE.BufferGeometry, Map<string, THREE.BufferGeometry>>();
+
+function skinnedParts(root: THREE.Object3D) {
+  const parts: THREE.SkinnedMesh[] = [];
+  root.traverse(o => { if (o instanceof THREE.SkinnedMesh) parts.push(o); });
+  return parts;
+}
+
+/** Pass an undressed clone to build the template, or the original asset
+ * as the last argument to outfit a clone of the normalized template. */
+export function dressInfantry(model: THREE.Object3D, faction: FactionId, heads: THREE.Group, look = 0, source = model) {
+  const parts = skinnedParts(source);
+  const target = model === source ? parts : skinnedParts(model);
+  const body = target[0];
+  if (!body || !parts[0]?.skeleton.bones.some(b => b.name === 'mixamorigHead')) return;
+  const raw = parts[0].geometry;
+  let cache = uniforms.get(raw);
+  if (!cache) { cache = new Map(); uniforms.set(raw, cache); }
+  const key = [heads.uuid, faction, look].join('/');
+  let geometry = cache.get(key);
+  if (!geometry) {
+    geometry = buildUniform(parts, faction, heads, look);
+    cache.set(key, geometry);
+  }
+  for (const extra of target.slice(1)) extra.removeFromParent();
+  body.geometry = geometry;
+  body.material = uniformMaterial(faction);
+  body.boundingBox = body.boundingSphere = null;
+  return body;
+}
+
 /** All pieces are authored in the bundled BAMEN bind space, in which the
  * chest faces +Z. One shared skinned draw per body including the loadout. */
-export function dressInfantry(source: THREE.Group, faction: FactionId) {
+function buildUniform(parts: THREE.SkinnedMesh[], faction: FactionId, heads: THREE.Group, look: number) {
   const west = faction === 'aster';
-  const parts: THREE.SkinnedMesh[] = [];
-  source.traverse(o => { if (o instanceof THREE.SkinnedMesh) parts.push(o); });
+  const style = styles[look];
   const body = parts[0];
-  if (!body || !body.skeleton.bones.some(b => b.name === 'mixamorigHead')) return;
+  const face = heads.getObjectByName('Face' + style.face);
+  if (!(face instanceof THREE.Mesh)) throw new Error('Missing infantry face ' + style.face);
   const position: number[] = [], normal: number[] = [], color: number[] = [], uv: number[] = [];
   const joints: number[] = [], weights: number[] = [], indices: number[] = [];
   const web = west ? '#666747' : '#887a56', strap = west ? '#464835' : '#58553c';
@@ -54,19 +89,31 @@ export function dressInfantry(source: THREE.Group, faction: FactionId) {
   };
   function add(g: THREE.BufferGeometry, finish: string, joint?: string) {
     const p = g.attributes.position, n = g.attributes.normal;
-    const base = position.length/3, index = body.skeleton.bones.findIndex(b => b.name === 'mixamorig'+joint);
+    const index = body.skeleton.bones.findIndex(b => b.name === 'mixamorig'+joint);
     if (joint && index < 0) throw new Error('Missing loadout bone: ' + joint);
-    const c = new THREE.Color(finish === canvas ? '#ffffff' : finish);
+    const tint = finish === 'face' ? g.attributes.color : null;
+    const c = new THREE.Color(finish === canvas || tint ? '#ffffff' : finish);
+    const remap = new Int32Array(p.count);
     for (let i=0; i<p.count; i++) {
       const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
-      position.push(x,y,z);
+      // Remove the original integrated mask and helmet, keeping shoulder pads.
+      if (!joint && y > 1.774 && Math.abs(x) < .189) { remap[i] = -1; continue; }
+      remap[i] = position.length / 3;
+      // Slight variation through the jacket and thigh cut, outside the rig.
+      const fit = Math.max(0, 1 - Math.abs(y-1.25)*2.1);
+      const width = Math.abs(x) < .24 && !joint ? 1 + fit * (1.17-style.tone) * .32 : 1;
+      position.push(x*width,y,z);
       normal.push(n.getX(i), n.getY(i), n.getZ(i));
       // Small irregular folds near knees and ankles catch and break the light.
       const ripple = finish === canvas && y < 1.16 ? .08*Math.sin(88*y+13*x+6*z)*Math.cos(14*y) : 0;
       const shade = (.78 + .22 * Math.min(1, y/.43)) * (.9 + .1*n.getY(i) + ripple);
-      color.push(c.r*shade,c.g*shade,c.b*shade);
+      if (tint) color.push(tint.getX(i),tint.getY(i),tint.getZ(i));
+      else {
+        const value = finish === canvas ? shade * style.tone : shade;
+        color.push(c.r*value,c.g*value,c.b*value);
+      }
       // Fabric coordinates are locked to the rest mesh, including on elbows.
-      uv.push(finish === canvas ? 3 + x*1.72 + z*1.22 : -1, y*1.92 + z*.58);
+      uv.push(finish === canvas ? 3 + x*1.72 + z*1.22 + .113*look : -1, y*1.92 + z*.58 + .173*look);
       if (joint) {
         joints.push(index,0,0,0); weights.push(1,0,0,0);
       } else {
@@ -76,32 +123,25 @@ export function dressInfantry(source: THREE.Group, faction: FactionId) {
         }
       }
     }
-    for (let i=0; i<(g.index?.count ?? p.count); i++) indices.push(base+(g.index?.getX(i) ?? i));
-    if (joint) g.dispose();
+    const at = (i: number) => remap[g.index?.getX(i) ?? i];
+    for (let i=0; i<(g.index?.count ?? p.count); i+=3) {
+      const a = at(i), b = at(i+1), c = at(i+2);
+      if (a >= 0 && b >= 0 && c >= 0) indices.push(a,b,c);
+    }
+    if (joint && !tint) g.dispose();
   }
   for (const mesh of parts) {
     const key = (mesh.material as THREE.Material).name.replace('Soldier_', '');
     add(mesh.geometry, paint[key] ?? strap);
-    if (mesh !== body) mesh.removeFromParent();
   }
   const head = 'Head', chest = 'Spine2', belt = 'Hips';
   function box(bone: string, at: Triple, size: Triple, shade: string, radius = 0, tilt = 0) {
     const g = radius ? new RoundedBoxGeometry(...size, 1, radius) : new THREE.BoxGeometry(...size);
     add(g.rotateZ(tilt).translate(...at), shade, bone);
   }
-  // Covered helmet shell, edging, two-piece goggles, ear protection and mount.
-  const cap = new THREE.SphereGeometry(1, 16, 8, 0, 2*Math.PI, 0, 1.65);
-  add(cap.scale(west ? .165 : .177, .157, west ? .177 : .184).translate(0,1.965,-.01), canvas, head);
-  const rim = new THREE.CylinderGeometry(1,1,.016,16);
-  add(rim.scale(west ? .166 : .178,1,west ? .178 : .185).translate(0,1.956,-.01), strap, head);
-  box(head,[0,1.917,.115],[.217,.073,.049],rubber,.014);
+  add(face.geometry,'face',head);
+  headgear(style, faction, (g, paint) => add(g, paint, head));
   for (const s of [-1,1]) {
-    box(head,[s*.051,1.918,.14],[.088,.047,.012],west ? '#35484a' : '#534b33',.006);
-    box(head,[s*.051,1.933,.147],[.067,.006,.003],west ? '#899895' : '#a99a6b');
-    box(head,[s*.132,1.893,-.022],[.044,.11,.09],strap,.02);
-    box(head,[s*.156,1.893,-.022],[.012,.063,.056],rubber,.005);
-    box(head,[s*.151,1.994,-.004],[.016,.031,.129],seam);
-    if (west) box(head,[s*.162,1.994,-.021],[.005,.014,.056],faded);
     // Sleeves, insignia tabs and small utility pockets on the upper arms.
     const arm = s===1 ? 'LeftArm' : 'RightArm';
     box(arm,[s*.325,1.611,-.023],[.088,.142,.133],canvas,.017,s*.65);
@@ -113,31 +153,51 @@ export function dressInfantry(source: THREE.Group, faction: FactionId) {
     box(belt,[s*.192,1.18,.017],[.095,.148,.157],web,.015);
     box(belt,[s*.241,1.203,.017],[.009,.061,.14],strap);
   }
-  box(belt,[0,1.2,-.003],[.398,.083,.32],strap,.034);
+  box(belt,[0,1.2,-.003],[.398,.073,.301],strap,.024);
+  for (const x of [-.137,-.084,.084,.137]) {
+    box(belt,[x,1.2,.15],[.027,.085,.011],web,.003);
+    box(belt,[x,1.209,.156],[.021,.015,.003],faded);
+  }
   box(belt,[0,1.2,.162],[.086,.059,.012],seam);
   box(belt,[0,1.2,.169],[.059,.034,.008],faded);
-  if (west) {
-    box(head,[0,2.01,.161],[.068,.086,.029],seam,.007);
-    box(head,[0,2.005,.18],[.039,.056,.018],web);
-  } else {
-    box(head,[0,1.974,.132],[.2,.026,.097],web,.009);
-  }
   // Plate carrier, webbing, magazines and radio.
   box(chest,[0,1.52,.124],[.331,.313,.094],web,.022);
+  for (const x of [-.145,.145]) box(chest,[x,1.523,.17],[.012,.259,.009],strap);
+  for (const k of [-1,0,1]) {
+    box(chest,[k*.084,1.609,.184],[.01,.083,.006],web);
+  }
   for (let k=0;k<4;k++) box(chest,[0,1.645-k*.043,.177],[.26,.019,.012],strap);
   for (const s of [-1,0,1]) {
     box(chest,[s*.105,1.445,.171],[.098,.177,.081],strap,.009);
     box(chest,[s*.105,1.493,.208],[.093,.082,.021],web,.009);
-    box(chest,[s*.105,1.461,.221],[.023,.053,.005],faded);
+    box(chest,[s*.105,1.461,.221],[.023,.053,.005],web);
+    box(chest,[s*.105,1.452,.225],[.016,.016,.005],seam);
+    box(chest,[s*.105,1.5,.219],[.079,.009,.004],faded);
+    box(chest,[s*.105,1.535,.192],[.073,.022,.021],rubber,.004);
   }
   box(chest,[-.164,1.58,.15],[.066,.146,.069],seam,.006);
   box(chest,[-.173,1.722,.146],[.009,.152,.009],rubber);
-  const depth = west ? .152 : .197;
-  box(chest,[0,1.527,-.197],[.35,.431,depth],strap,.038);
-  box(chest,[0,1.513,-.18-depth/2],[.312,.317,.113],canvas,.027);
-  for (const y of [1.435,1.578]) box(chest,[0,y,-.239-depth/2],[.31,.026,.015],strap);
-  if (!west) add(new THREE.CylinderGeometry(.062,.062,.395,10).rotateZ(Math.PI/2).translate(0,1.754,-.214),web,chest);
-  for (const x of [-.099,.099]) box(chest,[x,1.512,-.25-depth/2],[.027,.294,.012],web);
+  if (style.pack === 'radio' || style.headset) {
+    box(chest,[-.11,1.644,.182],[.059,.063,.029],seam,.006);
+    for (let i=0;i<4;i++) box(chest,[-.11,1.626+i*.009,.197],[.039,.004,.003],web);
+  }
+  const light = style.pack === 'light';
+  const depth = light ? .102 : west ? .152 : .197;
+  const width = light ? .256 : .35, height = light ? .29 : .431;
+  box(chest,[0,1.527,-.197],[width,height,depth],strap,.038);
+  box(chest,[0,1.513,-.18-depth/2],[width-.038,height-.114,.113],canvas,.027);
+  for (const y of [1.459,1.578]) box(chest,[0,y,-.239-depth/2],[width-.04,.026,.015],strap);
+  if (style.pack === 'roll') {
+    const roll = (r: number, w: number, x: number, paint: string) =>
+      add(new THREE.CylinderGeometry(r,r,w,12).rotateZ(Math.PI/2).translate(x,1.776,-.231),paint,chest);
+    roll(.063,.411,0,web);
+    for (const x of [-.114,.114]) roll(.066,.028,x,seam);
+  } else if (style.pack === 'radio') {
+    box(chest,[.134,1.7,-.252],[.083,.177,.09],seam,.011);
+    box(chest,[.137,1.91,-.251],[.009,.302,.009],rubber);
+    box(chest,[.137,2.067,-.251],[.012,.025,.012],seam);
+  }
+  for (const x of [-.081,.081]) box(chest,[x,1.512,-.25-depth/2],[.027,height-.137,.012],web);
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position',new THREE.Float32BufferAttribute(position,3));
@@ -147,16 +207,21 @@ export function dressInfantry(source: THREE.Group, faction: FactionId) {
   geo.setAttribute('skinIndex',new THREE.Uint16BufferAttribute(joints,4));
   geo.setAttribute('skinWeight',new THREE.Float32BufferAttribute(weights,4));
   geo.setIndex(indices);
+  return geo;
+}
+
+function uniformMaterial(faction: FactionId) {
+  const existing = materials.get(faction);
+  if (existing) return existing;
   // A single white column outside the repeating print would bleed at low
   // mip levels. Instead, use negative U to identify unprinted equipment.
-  const material = new THREE.MeshStandardMaterial({ map: fabric(west), vertexColors: true, roughness: .86 });
+  const material = new THREE.MeshStandardMaterial({ map: fabric(faction === 'aster'), vertexColors: true, roughness: .86 });
   material.onBeforeCompile = shader => {
     shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', `
       vec3 cloth = texture2D(map, vMapUv).rgb;
       if (vMapUv.x > 0.) diffuseColor.rgb *= cloth;
     `);
   };
-  body.geometry = geo;
-  body.material = material;
-  body.boundingBox = body.boundingSphere = null;
+  materials.set(faction, material);
+  return material;
 }

@@ -40,6 +40,7 @@ const modelPaths: ReadonlyArray<readonly [string, number]> = [
   ['assets/nature/fern_02/fern_02.bin', 175],
   ['assets/factions/aster-rifleman-detailed.glb', 780],
   ['assets/factions/union-rifleman.glb', 1525],
+  ['assets/factions/field-heads.glb', 507],
   ['assets/factions/tank-hull.glb', 45],
 ];
 /** Terrain, courtyard textures and the shared facade normal maps. */

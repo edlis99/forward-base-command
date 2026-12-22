@@ -38,6 +38,7 @@ describe('the loading screen', () => {
     // Every file the renderer needs for the first battle was asked for, and no unused ones.
     expect(loaded.some(p => p.endsWith('assets/nature/pine/pine.obj'))).toBe(true);
     expect(loaded.some(p => p.endsWith('assets/factions/union-rifleman.glb'))).toBe(true);
+    expect(loaded.some(p => p.endsWith('assets/factions/field-heads.glb'))).toBe(true);
     expect(loaded.some(p => p.endsWith('trees/oak_leaves.png'))).toBe(true);
     expect(loaded.filter(p => /_foliage\.svg$/.test(p))).toEqual([]);
     vi.unstubAllGlobals();

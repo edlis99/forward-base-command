@@ -1,6 +1,7 @@
 import { infantryPose, lowStances } from '../scene3d/infantryPose';
 import { magazineFaces } from '../scene3d/magazine';
 import { rampPose } from '../scene3d/rampPose';
+import { personalKitIndex, styles } from '../scene3d/personalKit';
 import { dressInfantry } from '../scene3d/fieldKit';
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -61,6 +62,64 @@ describe('soldier animation transfer', () => {
   });
 });
 
+describe('individual infantry equipment', () => {
+  it('keeps a stable look across reordering and varies faces within consecutive four-seat teams', () => {
+    const ids = styles.map((_, i) => 'unit_' + (i+1));
+    const looks = ids.map(personalKitIndex);
+    expect(new Set(looks).size).toBe(styles.length);
+    expect([...ids].reverse().map(personalKitIndex).reverse()).toEqual(looks);
+    expect(new Set(styles.map(s => s.face)).size).toBe(6);
+    for (let i=0; i<ids.length; i++) {
+      const team = Array.from({length: 4}, (_, j) => styles[personalKitIndex('unit_' + (i+j+1))]);
+      expect(new Set(team.map(s => s.face)).size).toBe(4);
+    }
+    expect(personalKitIndex()).toBe(0);
+    expect(styles[personalKitIndex('campaign-recruit')]).toBeDefined();
+  });
+
+  it('shares each uniform across independent skeletons and keeps all head meshes attached to the head', async () => {
+    const {scene: source} = await load('aster-rifleman-detailed.glb');
+    const {scene: heads} = await load('field-heads.glb');
+    const template = clone(source);
+    const base = dressInfantry(template, 'aster', heads)!;
+    const variants = new Set<THREE.BufferGeometry>();
+    for (let k=0; k<styles.length; k++) {
+      const model = clone(template);
+      const body = dressInfantry(model, 'aster', heads, k, source)!;
+      const next = dressInfantry(clone(template), 'aster', heads, k, source)!;
+      const geo = body.geometry, attrs = geo.attributes;
+      variants.add(geo);
+      expect(next.geometry === geo).toBe(true);
+      expect(next.skeleton.bones[0] === body.skeleton.bones[0]).toBe(false);
+      expect(body.material === base.material).toBe(true);
+      expect(geo.index!.array.every(i => i < attrs.position.count)).toBe(true);
+      for (const attr of Object.values(attrs)) {
+        expect(attr.count).toBe(attrs.position.count);
+        expect(attr.array.every(Number.isFinite)).toBe(true);
+      }
+      const head = body.skeleton.bones.findIndex(b => b.name === 'mixamorigHead');
+      // Rigid face vertices use the original vertex colours and a single bone.
+      const face = heads.getObjectByName('Face' + styles[k].face) as THREE.Mesh;
+      const p = face.geometry.attributes.position;
+      let first = -1;
+      for (let i=0; i<attrs.position.count; i++) {
+        if (attrs.position.getX(i) === p.getX(0) && attrs.position.getY(i) === p.getY(0)
+            && attrs.position.getZ(i) === p.getZ(0)) { first=i; break; }
+      }
+      expect(first).toBeGreaterThan(0);
+      let bound = 0;
+      for (let i=0; i<p.count; i++) {
+        if (attrs.skinIndex.getX(first+i) === head && attrs.skinWeight.getX(first+i) === 1) bound++;
+      }
+      expect(bound).toBe(p.count);
+    }
+    expect(variants.size).toBe(styles.length);
+    const other = dressInfantry(clone(template), 'vostran', heads, 0, source)!;
+    expect(other.geometry === base.geometry).toBe(false);
+    expect(other.material === base.material).toBe(false);
+  });
+});
+
 describe('soldier gait and rifle hold', () => {
   /** A soldier as the game shows it: facing +X, 0.27 tall. */
   async function soldier(file: string, clipsFrom?: string) {
@@ -75,9 +134,10 @@ describe('soldier gait and rifle hold', () => {
   }
   it('fits both uniforms to the slope and restores the animation without accumulating rotations', async () => {
     const source = await load('aster-rifleman-detailed.glb');
+    const heads = await load('field-heads.glb');
     for (const team of ['aster','vostran'] as const) {
       const body = clone(source.scene) as THREE.Group;
-      dressInfantry(body,team);
+      dressInfantry(body,team,heads.scene);
       const parts: THREE.SkinnedMesh[] = [];
       body.traverse(o => { if (o instanceof THREE.SkinnedMesh) parts.push(o); });
       expect(parts).toHaveLength(1);

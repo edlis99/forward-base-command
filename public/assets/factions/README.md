@@ -8,10 +8,11 @@ All runtime files are bundled locally. No account, model CDN or external request
 | tank-hull.glb | [Tank by KolosStudios](https://poly.pizza/m/egcLMSGiuA) | [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) | Original GLB; runtime scales and recolours both factions. Aster adds an angular turret bustle and side armour; Vostran retains the compact rounded turret. |
 | union-rifleman.glb | [SWAT by Quaternius](https://poly.pizza/m/Btfn3G5Xv4) | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) | Original GLB; runtime scales, rotates, recolours field kit, plays supplied gun-ready/run clips and adds an original AK-shaped rifle. |
 | aster-rifleman-detailed.glb | [FREE [Military Soldier] RIGGED by BAMEN](https://sketchfab.com/3d-models/free-military-soldier-rigged-e9c56308a67d4a3db62e914fafa4d198) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | Rigged, retinted military soldier converted from original FBX by [AetherRadar/operation-steel-tide](https://github.com/AetherRadar/operation-steel-tide/blob/main/assets/models/bamen_military_soldier/LICENSE.md). This optimized GLB has no animation clips: the Quaternius SWAT clips (CC0) are retargeted onto its Mixamo skeleton at load time (`src/scene3d/retargetClips.ts`). Used by both factions. |
+| field-heads.glb | [MakeHuman community MPFB base mesh and targets](https://github.com/makehumancommunity/mpfb2/tree/30c159e4632ce72a6c0c6ec9650987cf432608cc/src/mpfb/data) | [CC0 assets](https://github.com/makehumancommunity/mpfb2/blob/30c159e4632ce72a6c0c6ec9650987cf432608cc/LICENSE.md) | Six adult heads with custom shape blends, vertex colours, eyes and reduced geometry. Bound at runtime to the BAMEN skeleton with original headgear. |
 | scarl.glb | [Quaternius Ultimate Guns Pack](https://poly.pizza/bundle/Ultimate-Guns-Pack-cpgUfI4t2F) | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) | Unmodified pack model under source repository name `scarl.glb`; optional rifle model for Aster infantry. |
 | ak74.glb | [Quaternius Ultimate Guns Pack](https://poly.pizza/bundle/Ultimate-Guns-Pack-cpgUfI4t2F) | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) | Unmodified pack model under source repository name `ak74.glb`; optional rifle model for Vostran infantry. |
 
-License and source pages were checked when imported. The GLBs are the public model downloads from the respective source pages (Brotli transfer compression removed without modifying model contents). Attribution is also shown under **Model credits** on the game's main menu. No endorsement by the original creators is implied.
+License and source pages were checked when imported. The original downloads retain their model contents. The locally built heads use only the CC0 base mesh and shape data. Attribution is also shown under **Model credits** on the game's main menu. No endorsement by the original creators is implied.
 
 ## Art direction and balance
 
@@ -49,3 +50,9 @@ Source download URLs:
 ## Field uniforms and transport, December 2026
 
 Both factions now use the detailed BAMEN soldier credited above with separate camouflage, headgear, equipment and rifles. The runtime merges skinned parts, adds field gear and retargets the Quaternius motion clips onto the shared rig. The Quaternius SWAT model supplies animation data. The original source GLBs are unchanged. The hinged ramp and its motion are original procedural work.
+
+## Infantry appearance
+
+The detailed infantry model uses 16 combinations of six faces, headgear, packs and fabric variations for each faction. A unit's persistent ID determines its appearance. The appearance has no gameplay effects. The original source heads are replaced when assembling the uniform in memory.
+
+To rebuild the bundled heads in Blender 4.3, put `src/mpfb/data/3dobjs/base.obj` and the target files named by `scripts/field-heads.py` in a single input directory. Use the pinned MPFB revision linked above. The target files are under `src/mpfb/data/targets/` in `macrodetails`, `head`, `chin`, `mouth` and `nose`. Run `blender -b --factory-startup -P scripts/field-heads.py -- INPUT_DIRECTORY` from the repository root. No Blender add-on is needed.
