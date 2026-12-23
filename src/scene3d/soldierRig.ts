@@ -115,11 +115,11 @@ export interface Hold {
 }
 export const HOLDS: Record<'ready' | 'run' | 'aim' | 'prone', Hold> = {
   // Low ready: butt in the shoulder, muzzle down and in.
-  ready: { anchor: 'butt', at: [.14, -.12, -.12], barrel: [.82, -.52, -.18], blade: .42, reach: .5, poleR: [-.3, -1, .7], poleL: [0, -1, -.4] },
+  ready: { anchor: 'butt', at: [.29, -.045, -.095], barrel: [.78, -.37, -.5], blade: .24, reach: .5, poleR: [-.3, -1, .7], poleL: [0, -1, -.4] },
   // Running: across the chest, muzzle up and to the left.
   run: { anchor: 'grip', at: [.45, -.85, -.15], barrel: [.5, .55, -.67], blade: 0, reach: .7, poleR: [-.3, -1, .7], poleL: [0, -1, -.3] },
   // Shouldered: butt in the shoulder pocket, sights at the cheek.
-  aim: { anchor: 'butt', at: [.16, .2, -.12], barrel: [1, -.02, -.02], blade: .6, reach: 1, poleR: [-.1, -.6, 1], poleL: [.1, -1, -.3] },
+  aim: { anchor: 'butt', at: [.20, .117, -.15], barrel: [1, .018, -.04], blade: .52, reach: 1, poleR: [-.1, -.6, 1], poleL: [.1, -1, -.3] },
   // Prone: shouldered, level along the ground, a little across the body.
   prone: { anchor: 'butt', at: [.14, .03, -.12], barrel: [0, 1, -.12], top: [-1, 0, 0], blade: 0, reach: .5, poleR: [1, 0, .7], poleL: [1, 0, -.7] },
 };

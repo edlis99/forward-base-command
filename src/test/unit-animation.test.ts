@@ -1,3 +1,5 @@
+import { plantRanger } from '../scene3d/rangerStance';
+import { prepareRanger, fitRanger, rangerLook } from '../scene3d/ranger';
 import { infantryPose, lowStances } from '../scene3d/infantryPose';
 import { magazineFaces } from '../scene3d/magazine';
 import { rampPose } from '../scene3d/rampPose';
@@ -17,6 +19,22 @@ async function load(name: string) {
   const file = readFileSync(join(process.cwd(), 'public/assets/factions', name));
   const data = new ArrayBuffer(file.byteLength);
   new Uint8Array(data).set(file);
+  // jsdom has no WebP decoder. Exercise the real geometry and skin without
+  // loading images, which are checked in the WebGL preview.
+  if (name === 'ranger.glb') {
+    const length = new DataView(data).getUint32(12,true);
+    const json = JSON.parse(file.subarray(20,20+length).toString());
+    delete json.textures;
+    delete json.images;
+    delete json.extensionsUsed;
+    delete json.extensionsRequired;
+    for (const material of json.materials) {
+      for (const key of Object.keys(material)) if (key !== 'name') delete material[key];
+    }
+    const header = new Uint8Array(data,20,length);
+    header.fill(32);
+    header.set(new TextEncoder().encode(JSON.stringify(json)));
+  }
   return new Promise<{ scene: THREE.Group; animations: THREE.AnimationClip[] }>((resolve, reject) => new GLTFLoader().parse(data, '', resolve, reject));
 }
 const clean = THREE.PropertyBinding.sanitizeNodeName;
@@ -67,12 +85,37 @@ describe('soldier gait and rifle hold', () => {
     const own = await load(file), source = clipsFrom ? await load(clipsFrom) : own;
     const scene = clone(own.scene);
     const clips = clipsFrom ? retargetClips(clone(own.scene), clone(source.scene), source.animations, QUATERNIUS_TO_MIXAMO) : own.animations;
+    if (file === 'ranger.glb') plantRanger(clone(own.scene),clips);
     scene.rotation.y = Math.PI / 2;
     const root = new THREE.Group(); root.add(scene); root.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(root, true);
     root.scale.setScalar(.27 / (box.max.y - box.min.y)); root.updateMatrixWorld(true);
     return { root, clips };
   }
+  it('plants the new boots apart and attaches personal headgear at the correct height', async () => {
+    const {scene} = await load('ranger.glb');
+    const faces = await load('field-heads.glb');
+    const motions = await load('union-rifleman.glb');
+    prepareRanger(scene);
+    const clips = plantRanger(clone(scene),retargetClips(clone(scene),motions.scene,motions.animations,QUATERNIUS_TO_MIXAMO));
+    for (let id=1; id<=8; id++) {
+      const model = clone(scene);
+      fitRanger(model,id>4?'vostran':'aster',faces.scene,rangerLook('unit_'+id));
+      const mixer = new THREE.AnimationMixer(model);
+      for(const name of ['Idle_Gun','Idle_Gun_Pointing','Gun_Shoot']){
+        mixer.stopAllAction();
+        mixer.clipAction(clips.find(c=>c.name.endsWith('|'+name))!).play();
+        mixer.setTime(.17);
+        model.updateMatrixWorld(true);
+        const feet = ['Left','Right'].map(s=>model.getObjectByName('mixamorig'+s+'Foot')!.getWorldPosition(new THREE.Vector3()));
+        expect(feet[0].x-feet[1].x).toBeGreaterThan(.32);
+        expect(Math.abs(feet[0].y-feet[1].y)).toBeLessThan(.005);
+        const bounds = new THREE.Box3().setFromObject(model,true);
+        expect(bounds.max.y).toBeLessThan(2);
+        expect(Math.abs(bounds.min.y)).toBeLessThan(.012);
+      }
+    }
+  });
   it('fits both uniforms to the slope and restores the animation without accumulating rotations', async () => {
     const source = await load('aster-rifleman-detailed.glb');
     for (const team of ['aster','vostran'] as const) {
@@ -145,6 +188,7 @@ describe('baked two-handed rifle hold', () => {
     const own = await load(file), source = clipsFrom ? await load(clipsFrom) : own;
     const clips = clipsFrom ? retargetClips(clone(own.scene), clone(source.scene), source.animations, QUATERNIUS_TO_MIXAMO) : own.animations;
     const scene = clone(own.scene);
+    if (file === 'ranger.glb') plantRanger(clone(own.scene),clips);
     scene.rotation.y = Math.PI / 2;
     const root = new THREE.Group(); root.add(scene); root.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(root, true);
@@ -230,6 +274,7 @@ describe('baked two-handed rifle hold', () => {
     const soldiers = [
       { ...(await soldier('union-rifleman.glb')), rig: SOLDIER_RIGS.vostran },
       { ...(await soldier('aster-rifleman-detailed.glb', 'union-rifleman.glb')), rig: SOLDIER_RIGS.aster },
+      { ...(await soldier('ranger.glb', 'union-rifleman.glb')), rig: SOLDIER_RIGS.aster },
     ];
     for (const { root, clips, rig } of soldiers) {
       const { clips: baked, grip } = bakeRifleHold(root, clips, rig);

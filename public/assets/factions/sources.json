@@ -86,5 +86,20 @@
     "file": "ak74.glb",
     "author": "Quaternius",
     "title": "Ultimate Guns Pack - AK-style assault rifle"
+  },
+  {
+    "id": "ef698ce36b1545a78ce592dd3db4c7ed",
+    "source": "https://sketchfab.com/3d-models/military-tactical-suit-lowpolygameready-ef698ce36b1545a78ce592dd3db4c7ed",
+    "url": "https://github.com/cktang88/3d-fps/blob/main/public/assets/models/characters/soldier_tac.glb",
+    "license": [
+      "CC-BY 4.0"
+    ],
+    "licenseUrls": [
+      "https://creativecommons.org/licenses/by/4.0/"
+    ],
+    "file": "ranger.glb",
+    "author": "DanlyVostok (1799danly)",
+    "title": "Military tactical suit (LowPolyGameReady)",
+    "sha256": "47ad053bcf8e34b644d139cd228ede40f2460593b212dfbc2c8e6cb1cd4f73a3"
   }
 ]

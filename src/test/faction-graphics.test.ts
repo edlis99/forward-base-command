@@ -7,9 +7,9 @@ const modelCode = readFileSync(project('src/scene3d/FactionModels.tsx'), 'utf8')
 const rigCode = readFileSync(project('src/scene3d/soldierRig.ts'), 'utf8');
 
 describe('licensed faction graphics are connected to the runtime', () => {
-  it('uses the detailed licensed BAMEN soldier for Aster', () => {
-    expect(modelCode).toContain("aster: { infantry: asset('aster-rifleman-detailed')");
-    expect(existsSync(project('public/assets/factions/aster-rifleman-detailed.glb'))).toBe(true);
+  it('uses the detailed licensed Ranger soldier for Aster', () => {
+    expect(modelCode).toContain("aster: { infantry: asset('ranger')");
+    expect(existsSync(project('public/assets/factions/ranger.glb'))).toBe(true);
     // Its Mixamo skeleton is driven through the shared soldier rig tables.
     expect(rigCode).toContain('mixamorig:');
     expect(modelCode).toContain('SOLDIER_RIGS');

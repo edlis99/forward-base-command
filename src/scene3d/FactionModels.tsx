@@ -1,7 +1,8 @@
+import { plantRanger } from './rangerStance';
 import { infantryPose, lowStances } from './infantryPose';
 import { firingPose, muzzleSamples, ramp, reloadProgress } from './infantryAction';
 import { rampPose } from './rampPose';
-import { dressInfantry } from './fieldKit';
+import { fitRanger, prepareRanger, rangerLook } from './ranger';
 import { HATCH, SILL } from '../game/rampGeometry';
 import { MODEL_SIZE } from './worldScale';
 import React, { Suspense, useEffect, useMemo, useRef } from 'react';
@@ -22,8 +23,8 @@ import { CELL_SIZE } from '../game/constants';
 
 const asset = (name: string) => `${import.meta.env.BASE_URL}assets/factions/${name}.glb`;
 const FACTION_MODEL_PATHS = {
-  aster: { infantry: asset('aster-rifleman-detailed'), tank: asset('tank-hull') },
-  vostran: { infantry: asset('aster-rifleman-detailed'), tank: asset('tank-hull') },
+  aster: { infantry: asset('ranger'), tank: asset('tank-hull') },
+  vostran: { infantry: asset('ranger'), tank: asset('tank-hull') },
 };
 /** The Quaternius soldier's animation set also drives both Mixamo-rigged soldiers. */
 const ANIMATION_SOURCE = asset('union-rifleman');
@@ -70,7 +71,7 @@ function templateFor(scene: THREE.Group, faction: FactionId, type: 'infantry' | 
   const key = `${faction}/${type}`;
   if (variants.has(key)) return variants.get(key)!;
   const source = clone(scene) as THREE.Group;
-  if (type === 'infantry') dressInfantry(source, faction);
+  if (type === 'infantry') prepareRanger(source);
   source.traverse(object => {
     if (!(object instanceof THREE.Mesh)) return;
     object.castShadow = true; object.receiveShadow = true;
@@ -117,7 +118,8 @@ function infantryClips(own: { scene: THREE.Group; animations: THREE.AnimationCli
   if (own.animations.length) return own.animations;
   let clips = retargeted.get(own.scene);
   if (!clips) {
-    clips = retargetClips(clone(own.scene), clone(source.scene), source.animations, QUATERNIUS_TO_MIXAMO);
+    const rig = clone(own.scene);
+    clips = plantRanger(rig, retargetClips(rig, clone(source.scene), source.animations, QUATERNIUS_TO_MIXAMO));
     retargeted.set(own.scene, clips);
   }
   return clips;
@@ -127,7 +129,7 @@ function infantryClips(own: { scene: THREE.Group; animations: THREE.AnimationCli
 const san = THREE.PropertyBinding.sanitizeNodeName;
 
 /**
- * Both uniforms share the BAMEN skeleton and retargeted Quaternius clips.
+ * Both uniforms share the Ranger skeleton and retargeted Quaternius clips.
  * The legs play the walk, run, strafe or back-pedal clip matching the direction of travel, at
  * the speed where the planted feet stay put (measured from each clip's
  * stride). The clips hold a pistol one-handed; their arms are re-baked once
@@ -142,7 +144,13 @@ function ImportedInfantry({ faction, unit, scale = 1 }: { faction: FactionId; un
   const raw = useMemo(() => infantryClips(loaded, source), [loaded, source]);
   const template = useMemo(() => templateFor(loaded.scene, faction, 'infantry', raw), [loaded, faction, raw]);
   const { clips, grip } = useMemo(() => bakeRifleHold(template, raw, SOLDIER_RIGS.aster), [template, raw]);
-  const model = useMemo(() => clone(template), [template]);
+  const faces = useGLTF(asset('field-heads')).scene;
+  const look = rangerLook(unit?.id);
+  const model = useMemo(() => {
+    const copy = clone(template);
+    fitRanger(copy, faction, faces, look);
+    return copy;
+  }, [template, faction, faces, look]);
   const poseRef = useRef<THREE.Group>(null);
   const incline = useMemo(() => rampPose(model), [model]);
   const braced = useRef(0);

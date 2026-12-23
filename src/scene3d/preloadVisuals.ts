@@ -38,7 +38,8 @@ const modelPaths: ReadonlyArray<readonly [string, number]> = [
   ['assets/nature/grass/grass.obj', 165],
   ['assets/nature/fern_02/fern_02_1k.gltf', 6],
   ['assets/nature/fern_02/fern_02.bin', 175],
-  ['assets/factions/aster-rifleman-detailed.glb', 780],
+  ['assets/factions/ranger.glb', 2345],
+  ['assets/factions/field-heads.glb', 507],
   ['assets/factions/union-rifleman.glb', 1525],
   ['assets/factions/tank-hull.glb', 45],
 ];

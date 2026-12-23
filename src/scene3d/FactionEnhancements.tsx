@@ -55,10 +55,10 @@ function rifleTemplate(scene: THREE.Group, faction: FactionId) {
     add(o.geometry.clone().applyMatrix4(transform.clone().multiply(o.matrixWorld)), c);
   });
   const graphite = new THREE.Color('#363832');
-  const optic = faction === 'aster' ? .019 : .013;
-  add(new THREE.BoxGeometry(.016,.006,.007).translate(-.014,.016,0),graphite);
-  add(new THREE.CylinderGeometry(.0045,.0045,optic,10).rotateZ(Math.PI/2).translate(-.014,.021,0),graphite);
-  add(new THREE.CylinderGeometry(.0034,.0034,.001,10).rotateZ(Math.PI/2).translate(-.014+optic/2,.021,0),new THREE.Color('#536665'));
+  const optic = faction === 'aster' ? .014 : .011;
+  add(new THREE.BoxGeometry(.012,.005,.006).translate(-.014,.016,0),graphite);
+  add(new THREE.CylinderGeometry(.0034,.0034,optic,14).rotateZ(Math.PI/2).translate(-.014,.0198,0),graphite);
+  add(new THREE.CylinderGeometry(.0027,.0027,.001,14).rotateZ(Math.PI/2).translate(-.014+optic/2,.0198,0),new THREE.Color('#536665'));
   const g = new THREE.BufferGeometry();
   g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
   g.setAttribute('normal',new THREE.Float32BufferAttribute(normals,3));
